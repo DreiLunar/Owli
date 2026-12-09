@@ -54,8 +54,8 @@ class LocalAiStudyService implements AiStudyService {
     int questionCount = 5,
   }) async {
     await _wait();
-    if (questionCount < 1 || questionCount > 10) {
-      throw const AiStudyException('Choose between 1 and 10 quiz questions.');
+    if (questionCount < 1 || questionCount > 30) {
+      throw const AiStudyException('Choose between 1 and 30 quiz questions.');
     }
     final List<String> sentences = _sentences(noteBody);
     if (sentences.isEmpty) {
