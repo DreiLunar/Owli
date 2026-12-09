@@ -155,8 +155,8 @@ ${_source(noteTitle, noteBody)}
     int questionCount = 5,
   }) async {
     _validateNote(noteTitle, noteBody);
-    if (questionCount < 1 || questionCount > 10) {
-      throw const AiStudyException('Choose between 1 and 10 quiz questions.');
+    if (questionCount < 1 || questionCount > 30) {
+      throw const AiStudyException('Choose between 1 and 30 quiz questions.');
     }
     final Map<String, dynamic> result = await _generateObject(
       schema: _quizSchema,

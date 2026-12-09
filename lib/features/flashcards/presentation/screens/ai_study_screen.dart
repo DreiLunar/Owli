@@ -299,6 +299,8 @@ class _QuizTabState extends State<_QuizTab> {
   bool _loading = false;
   bool _checked = false;
   String? _error;
+  int _questionCount = 5;
+  static const List<int> _questionCountOptions = <int>[5, 10, 15, 20, 25, 30];
 
   AiQuizQuestion? get _current =>
       _questions.isEmpty ? null : _questions[_index];
@@ -318,7 +320,7 @@ class _QuizTabState extends State<_QuizTab> {
       final List<AiQuizQuestion> questions = await widget.service.generateQuiz(
         noteTitle: widget.note.title,
         noteBody: widget.note.body,
-        questionCount: 5,
+        questionCount: _questionCount,
       );
       if (mounted) setState(() => _questions = questions);
     } catch (_) {
@@ -372,6 +374,44 @@ class _QuizTabState extends State<_QuizTab> {
         if (_questions.isEmpty)
           CosmicEntrance(
             index: 1,
+            child: CosmicCard(
+              showBackPlate: false,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      'Number of questions',
+                      style: AppTypography.label(color: AppColors.deepPlum),
+                    ),
+                  ),
+                  DropdownButton<int>(
+                    key: const ValueKey('ai_study_question_count'),
+                    value: _questionCount,
+                    style: AppTypography.body(color: AppColors.deepPlum),
+                    onChanged: _loading
+                        ? null
+                        : (int? value) {
+                            if (value != null) {
+                              setState(() => _questionCount = value);
+                            }
+                          },
+                    items: _questionCountOptions
+                        .map(
+                          (int count) => DropdownMenuItem<int>(
+                            value: count,
+                            child: Text('$count'),
+                          ),
+                        )
+                        .toList(growable: false),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (_questions.isEmpty)
+          CosmicEntrance(
+            index: 2,
             child: FilledButton.icon(
               key: const ValueKey('ai_study_start_quiz'),
               onPressed: _loading ? null : _startQuiz,

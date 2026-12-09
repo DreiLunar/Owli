@@ -85,14 +85,15 @@ distinct facts. Return only JSON matching the requested schema.
 ${jsonEncode(<String, String>{'title': title, 'note': body})}
 ''';
 
-    final GenerateContentResponse response =
-        await _model.generateContent(<Content>[Content.text(prompt)]);
+    final GenerateContentResponse response = await _model.generateContent(
+      <Content>[Content.text(prompt)],
+    );
     final String? output = response.text;
     if (output == null || output.trim().isEmpty) {
       throw const FormatException('The AI service returned no flashcards.');
     }
 
-    final Object? decoded = jsonDecode(output);
+    final Object? decoded = jsonDecode(output.trim());
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('The AI service returned invalid flashcards.');
     }
@@ -101,7 +102,8 @@ ${jsonEncode(<String, String>{'title': title, 'note': body})}
       throw const FormatException('The AI service returned no flashcards.');
     }
 
-    final List<GeneratedFlashcardDraft> cards = <GeneratedFlashcardDraft>[];
+    final List<GeneratedFlashcardDraft> cards =
+        <GeneratedFlashcardDraft>[];
     for (final Object? rawCard in rawCards) {
       if (rawCard is! Map<Object?, Object?>) continue;
       final Object? front = rawCard['front'];
@@ -109,8 +111,12 @@ ${jsonEncode(<String, String>{'title': title, 'note': body})}
       if (front is! String || back is! String) continue;
       final String cleanFront = front.trim();
       final String cleanBack = back.trim();
-      if (cleanFront.isEmpty || cleanBack.isEmpty) continue;
-      if (cleanFront.length > 1000 || cleanBack.length > 3000) continue;
+      if (cleanFront.isEmpty ||
+          cleanBack.isEmpty ||
+          cleanFront.length > 1000 ||
+          cleanBack.length > 3000) {
+        continue;
+      }
 
       cards.add(GeneratedFlashcardDraft(front: cleanFront, back: cleanBack));
       if (cards.length >= maxCards) break;
