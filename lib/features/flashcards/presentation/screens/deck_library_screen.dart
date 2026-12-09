@@ -55,7 +55,9 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
   late final Widget Function(BuildContext, Deck) _detailsBuilder;
 
   final TextEditingController _searchController = TextEditingController();
-  final ValueNotifier<double> _scrollOffsetNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<double> _scrollOffsetNotifier = ValueNotifier<double>(
+    0.0,
+  );
 
   List<Deck> _decks = const <Deck>[];
   Map<String, int> _cardCounts = const <String, int>{};
@@ -212,10 +214,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
       final String code = await _repository.createDeckShare(deck.id);
       await Clipboard.setData(ClipboardData(text: code));
       if (mounted) {
-        showCosmicSnackBar(
-          context,
-          'Share code $code copied to clipboard.',
-        );
+        showCosmicSnackBar(context, 'Share code $code copied to clipboard.');
       }
     } catch (_) {
       if (mounted) {
@@ -262,10 +261,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
 
     setState(() => _isNavigating = true);
     try {
-      await _repository.importSharedDeck(
-        code: code,
-        subjectId: _subjectId,
-      );
+      await _repository.importSharedDeck(code: code, subjectId: _subjectId);
       if (!mounted) return;
       await _loadDecks();
       if (mounted) {
@@ -360,7 +356,11 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
       );
     } catch (_) {
       if (mounted) {
-        showCosmicSnackBar(context, 'Could not update this deck.', isError: true);
+        showCosmicSnackBar(
+          context,
+          'Could not update this deck.',
+          isError: true,
+        );
       }
     }
   }
@@ -386,7 +386,11 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
       );
     } catch (_) {
       if (mounted) {
-        showCosmicSnackBar(context, 'Could not move this deck to Trash.', isError: true);
+        showCosmicSnackBar(
+          context,
+          'Could not move this deck to Trash.',
+          isError: true,
+        );
       }
     }
   }
@@ -406,7 +410,11 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
       );
     } catch (_) {
       if (mounted) {
-        showCosmicSnackBar(context, 'Could not restore this deck.', isError: true);
+        showCosmicSnackBar(
+          context,
+          'Could not restore this deck.',
+          isError: true,
+        );
       }
     }
   }
@@ -427,7 +435,11 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
       }
     } catch (_) {
       if (mounted) {
-        showCosmicSnackBar(context, 'Could not delete this deck.', isError: true);
+        showCosmicSnackBar(
+          context,
+          'Could not delete this deck.',
+          isError: true,
+        );
       }
     }
   }
@@ -528,10 +540,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
     return ValueListenableBuilder<double>(
       valueListenable: _scrollOffsetNotifier,
       builder: (BuildContext context, double scrollOffset, Widget? child) {
-        return CosmicBackground(
-          scrollOffset: scrollOffset,
-          child: child!,
-        );
+        return CosmicBackground(scrollOffset: scrollOffset, child: child!);
       },
       child: scaffold,
     );
@@ -540,7 +549,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
   List<Widget> _buildBodySections() {
     if (_isLoading) {
       return <Widget>[
-        _buildSectionHeader(filteredCount: 0, showFilter: false),
+        _buildSectionHeader(),
         const SizedBox(height: 44),
         const Center(
           key: ValueKey('library_loading_state'),
@@ -551,7 +560,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
 
     if (_hasError) {
       return <Widget>[
-        _buildSectionHeader(filteredCount: 0, showFilter: false),
+        _buildSectionHeader(),
         const SizedBox(height: 18),
         _buildErrorState(),
       ];
@@ -580,14 +589,46 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
         const SizedBox(height: 22),
       ],
 
-      _buildSectionHeader(filteredCount: filteredDecks.length),
-      const SizedBox(height: 8),
-      Wrap(
-        spacing: 8,
+      _buildSectionHeader(),
+      const SizedBox(height: 10),
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: <Widget>[
-          _deckViewChip('Decks', _DecksView.active),
-          _deckViewChip('Archive', _DecksView.archived),
-          _deckViewChip('Trash', _DecksView.trash),
+          Expanded(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: <Widget>[
+                _deckViewChip('Decks', _DecksView.active),
+                _deckViewChip('Archive', _DecksView.archived),
+                _deckViewChip('Trash', _DecksView.trash),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton(
+            key: const ValueKey('study_filter_button'),
+            onPressed: _toggleFilterSearch,
+            style: FilledButton.styleFrom(
+              backgroundColor: _showFilterSearch
+                  ? AppColors.warmCream
+                  : AppColors.cardSurface,
+              foregroundColor: _showFilterSearch
+                  ? AppColors.warmCreamForeground
+                  : AppColors.deepPlum,
+              minimumSize: const Size(0, 34),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              shape: const StadiumBorder(),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text(
+              'Filter',
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+            ),
+          ),
         ],
       ),
       const SizedBox(height: 6),
@@ -682,8 +723,8 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
         final int columns = constraints.maxWidth >= 980
             ? 3
             : constraints.maxWidth >= 620
-                ? 2
-                : 1;
+            ? 2
+            : 1;
         const double spacing = 12;
         final double itemWidth =
             (constraints.maxWidth - spacing * (columns - 1)) / columns;
@@ -703,22 +744,36 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
   }
 
   Widget _deckViewChip(String label, _DecksView view) {
-    return ChoiceChip(
+    final bool isSelected = _decksView == view;
+    return FilterChip(
       label: Text(label),
-      selected: _decksView == view,
+      selected: isSelected,
       onSelected: (_) => setState(() => _decksView = view),
+      showCheckmark: true,
+      checkmarkColor: Colors.white,
+      selectedColor: AppColors.primaryPurple,
+      backgroundColor: AppColors.softLavender,
+      side: BorderSide(
+        color: isSelected ? AppColors.primaryPurple : AppColors.lavenderBorder,
+      ),
+      labelStyle: TextStyle(
+        color: isSelected ? Colors.white : AppColors.deepPlum,
+        fontSize: 13,
+        fontWeight: FontWeight.w700,
+      ),
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
     );
   }
 
-  Widget _buildSectionHeader({
-    required int filteredCount,
-    bool showFilter = true,
-  }) {
+  Widget _buildSectionHeader() {
     return Row(
       children: <Widget>[
         const Expanded(
           child: Text(
             'Study Decks',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: Colors.white,
               fontSize: 20,
@@ -727,6 +782,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
             ),
           ),
         ),
+        const SizedBox(width: 8),
         IconButton(
           key: const ValueKey('refresh_library_button'),
           tooltip: 'Refresh library',
@@ -735,15 +791,18 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
             backgroundColor: Colors.white.withValues(alpha: 0.14),
             foregroundColor: Colors.white,
             disabledForegroundColor: Colors.white.withValues(alpha: 0.35),
-            fixedSize: const Size(38, 38),
+            fixedSize: const Size(34, 34),
+            minimumSize: const Size(34, 34),
             padding: EdgeInsets.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
-          icon: const Icon(Icons.refresh_rounded, size: 19),
+          icon: const Icon(Icons.refresh_rounded, size: 18),
         ),
-        const SizedBox(width: 4),
+        const SizedBox(width: 6),
         PopupMenuButton<String>(
           tooltip: 'Import flashcards',
           enabled: !_isBusy && !_hasError,
+          padding: EdgeInsets.zero,
           onSelected: (String value) {
             if (value == 'csv') {
               unawaited(_importCsv());
@@ -751,26 +810,27 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
               unawaited(_importSharedDeck());
             }
           },
-          itemBuilder: (BuildContext context) =>
-              const <PopupMenuEntry<String>>[
-                PopupMenuItem<String>(
-                  value: 'csv',
-                  child: Text('Import from CSV file'),
-                ),
-                PopupMenuItem<String>(
-                  value: 'share_code',
-                  child: Text('Import with share code'),
-                ),
-              ],
+          itemBuilder: (BuildContext context) => const <PopupMenuEntry<String>>[
+            PopupMenuItem<String>(
+              value: 'csv',
+              child: Text('Import from CSV file'),
+            ),
+            PopupMenuItem<String>(
+              value: 'share_code',
+              child: Text('Import with share code'),
+            ),
+          ],
           style: IconButton.styleFrom(
             backgroundColor: Colors.white.withValues(alpha: 0.14),
             foregroundColor: Colors.white,
-            fixedSize: const Size(38, 38),
+            fixedSize: const Size(34, 34),
+            minimumSize: const Size(34, 34),
             padding: EdgeInsets.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
-          icon: const Icon(Icons.file_open_outlined, size: 19),
+          icon: const Icon(Icons.file_open_outlined, size: 18),
         ),
-        const SizedBox(width: 4),
+        const SizedBox(width: 6),
         FilledButton(
           key: const ValueKey('create_deck_button'),
           onPressed: _isBusy || _hasError ? null : _createDeck,
@@ -781,40 +841,18 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
               alpha: 0.4,
             ),
             disabledForegroundColor: Colors.white.withValues(alpha: 0.6),
-            minimumSize: const Size(0, 38),
-            padding: const EdgeInsets.symmetric(horizontal: 14),
+            minimumSize: const Size(0, 36),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             shape: const StadiumBorder(),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
           child: const Text(
             '+ New Deck',
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
           ),
         ),
-        if (showFilter) ...<Widget>[
-          const SizedBox(width: 8),
-          FilledButton(
-            key: const ValueKey('study_filter_button'),
-            onPressed: _toggleFilterSearch,
-            style: FilledButton.styleFrom(
-              backgroundColor: _showFilterSearch
-                  ? AppColors.warmCream
-                  : AppColors.cardSurface,
-              foregroundColor: _showFilterSearch
-                  ? AppColors.warmCreamForeground
-                  : AppColors.deepPlum,
-              minimumSize: const Size(0, 38),
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              shape: const StadiumBorder(),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            child: const Text(
-              'Filter',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-            ),
-          ),
-        ],
       ],
     );
   }
@@ -829,88 +867,88 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
       index: 0,
       child: CosmicCard(
         key: const ValueKey('featured_deck_card'),
-      showBackPlate: true,
-      enableShimmer: true,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-      onTap: _isBusy ? null : () => _openDeck(deck),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                const Text(
-                  'Featured deck',
-                  style: TextStyle(
-                    color: AppColors.mutedPlum,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+        showBackPlate: true,
+        enableShimmer: true,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+        onTap: _isBusy ? null : () => _openDeck(deck),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Text(
+                    'Featured deck',
+                    style: TextStyle(
+                      color: AppColors.mutedPlum,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  deck.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.deepPlum,
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.3,
+                  const SizedBox(height: 6),
+                  Text(
+                    deck.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: AppColors.deepPlum,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.3,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: AppColors.mutedPlum,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 14),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Material(
+                  color: AppColors.primaryPurple,
+                  shape: const CircleBorder(),
+                  elevation: 4,
+                  shadowColor: AppColors.primaryPurple.withValues(alpha: 0.45),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: const ValueKey('featured_deck_play_button'),
+                    onTap: _isBusy ? null : () => _openDeck(deck),
+                    child: const SizedBox(
+                      width: 52,
+                      height: 52,
+                      child: Icon(
+                        Icons.play_arrow_rounded,
+                        color: Colors.white,
+                        size: 30,
+                      ),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.mutedPlum,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                const Text(
+                  'Study',
+                  style: TextStyle(
+                    color: AppColors.primaryPurple,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ],
             ),
-          ),
-          const SizedBox(width: 14),
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Material(
-                color: AppColors.primaryPurple,
-                shape: const CircleBorder(),
-                elevation: 4,
-                shadowColor: AppColors.primaryPurple.withValues(alpha: 0.45),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  key: const ValueKey('featured_deck_play_button'),
-                  onTap: _isBusy ? null : () => _openDeck(deck),
-                  child: const SizedBox(
-                    width: 52,
-                    height: 52,
-                    child: Icon(
-                      Icons.play_arrow_rounded,
-                      color: Colors.white,
-                      size: 30,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Study',
-                style: TextStyle(
-                  color: AppColors.primaryPurple,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-        ],
+          ],
+        ),
       ),
-    ),
     );
   }
 
@@ -923,128 +961,127 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
       child: Padding(
         padding: const EdgeInsets.only(bottom: 14),
         child: CosmicCard(
-        key: ValueKey('library_deck_${deck.id}'),
-        showBackPlate: false,
-        borderRadius: 24,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        onTap: _isBusy || deck.isInTrash ? null : () => _openDeck(deck),
-        child: Row(
-          children: <Widget>[
-            CosmicIconBadge(
-              icon: Icons.style_rounded,
-              tone: CosmicBadgeTone.forIndex(index),
-              size: 50,
-              iconSize: 24,
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    deck.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: AppColors.deepPlum,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  if (deck.description.isNotEmpty) ...<Widget>[
+          key: ValueKey('library_deck_${deck.id}'),
+          showBackPlate: false,
+          borderRadius: 24,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          onTap: _isBusy || deck.isInTrash ? null : () => _openDeck(deck),
+          child: Row(
+            children: <Widget>[
+              CosmicIconBadge(
+                icon: Icons.style_rounded,
+                tone: CosmicBadgeTone.forIndex(index),
+                size: 50,
+                iconSize: 24,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
                     Text(
-                      deck.description,
+                      deck.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: AppColors.mutedPlum,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
+                        color: AppColors.deepPlum,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                  ],
-                  Text(
-                    '$cardCount ${cardCount == 1 ? 'card' : 'cards'}',
-                    style: const TextStyle(
-                      color: AppColors.primaryPurple,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-            if (!deck.isInTrash)
-              FilledButton(
-                onPressed: _isBusy ? null : () => _openDeck(deck),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.primaryPurple,
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size(0, 38),
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  shape: const StadiumBorder(),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                child: const Text(
-                  'Study',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-                ),
-              ),
-            PopupMenuButton<String>(
-              tooltip: 'Deck actions',
-              onSelected: (String value) {
-                if (value == 'archive') {
-                  _archiveDeck(deck, true);
-                } else if (value == 'unarchive') {
-                  _archiveDeck(deck, false);
-                } else if (value == 'trash') {
-                  _moveDeckToTrash(deck);
-                } else if (value == 'share') {
-                  _shareDeck(deck);
-                } else if (value == 'restore') {
-                  _restoreDeck(deck);
-                } else if (value == 'delete') {
-                  _deleteDeckPermanently(deck);
-                }
-              },
-              itemBuilder: (BuildContext context) =>
-                  <PopupMenuEntry<String>>[
-                    if (deck.isInTrash) ...<PopupMenuEntry<String>>[
-                      const PopupMenuItem<String>(
-                        value: 'restore',
-                        child: Text('Restore deck'),
+                    const SizedBox(height: 3),
+                    if (deck.description.isNotEmpty) ...<Widget>[
+                      Text(
+                        deck.description,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.mutedPlum,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
-                      const PopupMenuItem<String>(
-                        value: 'delete',
-                        child: Text('Delete permanently'),
-                      ),
-                    ] else ...<PopupMenuEntry<String>>[
-                      PopupMenuItem<String>(
-                        value: deck.isArchived ? 'unarchive' : 'archive',
-                        child: Text(deck.isArchived ? 'Unarchive' : 'Archive'),
-                      ),
-                      const PopupMenuItem<String>(
-                        value: 'share',
-                        child: Text('Create share code'),
-                      ),
-                      const PopupMenuItem<String>(
-                        value: 'trash',
-                        child: Text('Move to Trash'),
-                      ),
+                      const SizedBox(height: 2),
                     ],
+                    Text(
+                      '$cardCount ${cardCount == 1 ? 'card' : 'cards'}',
+                      style: const TextStyle(
+                        color: AppColors.primaryPurple,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ],
-              icon: const Icon(
-                Icons.more_vert_rounded,
-                color: AppColors.primaryPurple,
+                ),
               ),
-            ),
-          ],
+              const SizedBox(width: 10),
+              if (!deck.isInTrash)
+                FilledButton(
+                  onPressed: _isBusy ? null : () => _openDeck(deck),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.primaryPurple,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 38),
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    shape: const StadiumBorder(),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text(
+                    'Study',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              PopupMenuButton<String>(
+                tooltip: 'Deck actions',
+                onSelected: (String value) {
+                  if (value == 'archive') {
+                    _archiveDeck(deck, true);
+                  } else if (value == 'unarchive') {
+                    _archiveDeck(deck, false);
+                  } else if (value == 'trash') {
+                    _moveDeckToTrash(deck);
+                  } else if (value == 'share') {
+                    _shareDeck(deck);
+                  } else if (value == 'restore') {
+                    _restoreDeck(deck);
+                  } else if (value == 'delete') {
+                    _deleteDeckPermanently(deck);
+                  }
+                },
+                itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                  if (deck.isInTrash) ...<PopupMenuEntry<String>>[
+                    const PopupMenuItem<String>(
+                      value: 'restore',
+                      child: Text('Restore deck'),
+                    ),
+                    const PopupMenuItem<String>(
+                      value: 'delete',
+                      child: Text('Delete permanently'),
+                    ),
+                  ] else ...<PopupMenuEntry<String>>[
+                    PopupMenuItem<String>(
+                      value: deck.isArchived ? 'unarchive' : 'archive',
+                      child: Text(deck.isArchived ? 'Unarchive' : 'Archive'),
+                    ),
+                    const PopupMenuItem<String>(
+                      value: 'share',
+                      child: Text('Create share code'),
+                    ),
+                    const PopupMenuItem<String>(
+                      value: 'trash',
+                      child: Text('Move to Trash'),
+                    ),
+                  ],
+                ],
+                icon: const Icon(
+                  Icons.more_vert_rounded,
+                  color: AppColors.primaryPurple,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
-    ),
     );
   }
 

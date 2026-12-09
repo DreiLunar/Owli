@@ -1,5 +1,7 @@
-﻿import 'dart:async';
+import 'dart:async';
 
+import 'package:firebase_core/firebase_core.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../features/account/presentation/screens/account_screen.dart';
@@ -52,6 +54,7 @@ class AppShell extends StatefulWidget {
     this.aiStudyService,
     this.notesRepository,
     this.profileName,
+    this.onSignOut,
   }) : assert(studyRepository == null || studySubjectId != null);
 
   final int initialIndex;
@@ -61,6 +64,7 @@ class AppShell extends StatefulWidget {
   final AiStudyService? aiStudyService;
   final NotesRepository? notesRepository;
   final String? profileName;
+  final Future<void> Function()? onSignOut;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -109,24 +113,23 @@ class _AppShellState extends State<AppShell>
     _lastTimerCompletionVersion = timer.completionVersion;
     timer.addListener(_handleTimerControllerChanged);
     _loadDashboardData();
-    _tabController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 320),
-      value: 1.0,
-    )..addStatusListener((AnimationStatus status) {
-      if (status == AnimationStatus.completed && mounted) {
-        setState(() {
-          _previousIndex = _index;
+    _tabController =
+        AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: 320),
+          value: 1.0,
+        )..addStatusListener((AnimationStatus status) {
+          if (status == AnimationStatus.completed && mounted) {
+            setState(() {
+              _previousIndex = _index;
+            });
+          }
         });
-      }
-    });
     _tabAnimation = CurvedAnimation(
       parent: _tabController,
       curve: Curves.easeOutCubic,
     );
-    _processTextSubscription = ProcessTextCaptureService
-        .instance
-        .onTextReceived
+    _processTextSubscription = ProcessTextCaptureService.instance.onTextReceived
         .listen(_handleIncomingProcessText);
     ProcessTextCaptureService.instance.initialize();
     WidgetsBinding.instance.addObserver(this);
@@ -210,7 +213,18 @@ class _AppShellState extends State<AppShell>
 
   Future<void> _signOut() async {
     await _notesKey.currentState?.stopSyncing();
-    await AuthRepository().signOut();
+    PomodoroTimerController.instance.reset();
+    if (widget.onSignOut != null) {
+      await widget.onSignOut!();
+    } else if (Firebase.apps.isNotEmpty) {
+      await AuthRepository().signOut();
+    }
+    if (!mounted) return;
+    Navigator.of(
+      context,
+      rootNavigator: true,
+    ).popUntil((Route<dynamic> route) => route.isFirst);
+    GoRouter.maybeOf(context)?.go('/login');
   }
 
   void _selectTab(int index) {
@@ -626,77 +640,84 @@ class _AppShellState extends State<AppShell>
               horizontalParallax: skyParallaxX,
               child: Stack(
                 fit: StackFit.expand,
-                children: paintOrder.map((int i) {
-                  final bool isCurrent = i == _index;
-                  final bool isOutgoing =
-                      isTransitioning && i == _previousIndex;
-                  final bool isVisible = isCurrent || isOutgoing;
+                children: paintOrder
+                    .map((int i) {
+                      final bool isCurrent = i == _index;
+                      final bool isOutgoing =
+                          isTransitioning && i == _previousIndex;
+                      final bool isVisible = isCurrent || isOutgoing;
 
-                  double dxFraction = 0.0;
-                  double scale = 1.0;
-                  double opacity = 1.0;
+                      double dxFraction = 0.0;
+                      double scale = 1.0;
+                      double opacity = 1.0;
 
-                  if (isTransitioning) {
-                    if (isCurrent) {
-                      // Incoming tab glides across the shared sky at 1.0
-                      // opacity while settling from 0.96 -> 1.0 scale.
-                      dxFraction = _slideDirection * (1.0 - t);
-                      scale = 0.96 + (0.04 * t);
-                      opacity = 1.0;
-                    } else if (isOutgoing) {
-                      // Outgoing foreground drifts back, scales to 0.93, and
-                      // dissolves cleanly so cards never ghost behind the
-                      // incoming tab over the transparent shared sky.
-                      dxFraction = -_slideDirection * 0.28 * t;
-                      scale = 1.0 - (0.07 * t);
-                      opacity = (1.0 - (t * 1.25)).clamp(0.0, 1.0);
-                    }
-                  }
+                      if (isTransitioning) {
+                        if (isCurrent) {
+                          // Incoming tab glides across the shared sky at 1.0
+                          // opacity while settling from 0.96 -> 1.0 scale.
+                          dxFraction = _slideDirection * (1.0 - t);
+                          scale = 0.96 + (0.04 * t);
+                          opacity = 1.0;
+                        } else if (isOutgoing) {
+                          // Outgoing foreground drifts back, scales to 0.93, and
+                          // dissolves cleanly so cards never ghost behind the
+                          // incoming tab over the transparent shared sky.
+                          dxFraction = -_slideDirection * 0.28 * t;
+                          scale = 1.0 - (0.07 * t);
+                          opacity = (1.0 - (t * 1.25)).clamp(0.0, 1.0);
+                        }
+                      }
 
-                  return Offstage(
-                    key: ValueKey<int>(i),
-                    offstage: !isVisible,
-                    child: TickerMode(
-                      enabled: isVisible,
-                      child: IgnorePointer(
-                        ignoring: !isCurrent,
-                        child: NotificationListener<ScrollNotification>(
-                          onNotification: (ScrollNotification notification) {
-                            if (notification.metrics.axis == Axis.vertical) {
-                              final double pixels =
-                                  notification.metrics.pixels;
-                              if (_tabScrollOffsets[i] != pixels) {
-                                _tabScrollOffsets[i] = pixels;
-                                if (i == _index) {
-                                  _activeScrollOffsetNotifier.value = pixels;
-                                }
-                              }
-                            }
-                            return false;
-                          },
-                          child: CosmicTabTransitionScope(
-                            progress: isTransitioning && isCurrent ? t : 1.0,
-                            slideDirection: _slideDirection,
-                            isIncoming: isTransitioning && isCurrent,
-                            child: FractionalTranslation(
-                              key: ValueKey<String>('tab_slide_$i'),
-                              translation: Offset(dxFraction, 0.0),
-                              child: Transform.scale(
-                                key: ValueKey<String>('tab_scale_$i'),
-                                scale: scale,
-                                child: Opacity(
-                                  key: ValueKey<String>('tab_opacity_$i'),
-                                  opacity: opacity.clamp(0.0, 1.0),
-                                  child: tabs[i],
+                      return Offstage(
+                        key: ValueKey<int>(i),
+                        offstage: !isVisible,
+                        child: TickerMode(
+                          enabled: isVisible,
+                          child: IgnorePointer(
+                            ignoring: !isCurrent,
+                            child: NotificationListener<ScrollNotification>(
+                              onNotification:
+                                  (ScrollNotification notification) {
+                                    if (notification.metrics.axis ==
+                                        Axis.vertical) {
+                                      final double pixels =
+                                          notification.metrics.pixels;
+                                      if (_tabScrollOffsets[i] != pixels) {
+                                        _tabScrollOffsets[i] = pixels;
+                                        if (i == _index) {
+                                          _activeScrollOffsetNotifier.value =
+                                              pixels;
+                                        }
+                                      }
+                                    }
+                                    return false;
+                                  },
+                              child: CosmicTabTransitionScope(
+                                progress: isTransitioning && isCurrent
+                                    ? t
+                                    : 1.0,
+                                slideDirection: _slideDirection,
+                                isIncoming: isTransitioning && isCurrent,
+                                child: FractionalTranslation(
+                                  key: ValueKey<String>('tab_slide_$i'),
+                                  translation: Offset(dxFraction, 0.0),
+                                  child: Transform.scale(
+                                    key: ValueKey<String>('tab_scale_$i'),
+                                    scale: scale,
+                                    child: Opacity(
+                                      key: ValueKey<String>('tab_opacity_$i'),
+                                      opacity: opacity.clamp(0.0, 1.0),
+                                      child: tabs[i],
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                  );
-                }).toList(growable: false),
+                      );
+                    })
+                    .toList(growable: false),
               ),
             );
           },
@@ -1051,10 +1072,7 @@ class _CenterQuickActionButtonState extends State<_CenterQuickActionButton> {
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: AppColors.primaryPurple,
-              border: Border.all(
-                color: AppColors.cardSurface,
-                width: 4,
-              ),
+              border: Border.all(color: AppColors.cardSurface, width: 4),
               boxShadow: <BoxShadow>[
                 BoxShadow(
                   color: AppColors.primaryPurple.withValues(alpha: 0.36),

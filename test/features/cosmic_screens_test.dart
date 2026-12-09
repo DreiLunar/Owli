@@ -1,4 +1,4 @@
-﻿import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:owli/core/theme/app_theme.dart';
 import 'package:owli/features/account/presentation/screens/account_screen.dart';
@@ -93,7 +93,9 @@ void main() {
           'CosmicPass1',
         );
 
-        final Finder submitBtn = find.byKey(const ValueKey('auth_submit_button'));
+        final Finder submitBtn = find.byKey(
+          const ValueKey('auth_submit_button'),
+        );
         await tester.ensureVisible(submitBtn);
         await tester.tap(submitBtn);
         await tester.pumpAndSettle();
@@ -103,45 +105,74 @@ void main() {
   });
 
   group('Cosmic HomeScreen', () {
-    testWidgets('renders greeting, cards, mastery ring, and action callbacks', (
-      WidgetTester tester,
-    ) async {
-      bool resumed = false;
-      bool viewedNotes = false;
-
-      await tester.binding.setSurfaceSize(const Size(430, 960));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.light,
-          home: HomeScreen(
-            displayName: 'Alex',
-            onResumeStudy: () => resumed = true,
-            onViewAllNotes: () => viewedNotes = true,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('Good Morning,'), findsOneWidget);
-      expect(find.text('Alex!'), findsOneWidget);
-      expect(find.text('Keep it up!'), findsOneWidget);
-      expect(find.text('Time to study'), findsOneWidget);
-      expect(find.text('Continue Studying'), findsOneWidget);
-      expect(find.text('Jump back in'), findsOneWidget);
-      expect(find.text('Your Progress so far'), findsOneWidget);
-      expect(find.text('70%'), findsOneWidget);
-      expect(find.text('28 / 40 Cards mastered'), findsOneWidget);
-
-      await tester.tap(find.byKey(const ValueKey('home_resume_button')));
-      await tester.pump();
-      expect(resumed, isTrue);
-
-      await tester.tap(find.byKey(const ValueKey('home_view_all_notes_button')));
-      await tester.pump();
-      expect(viewedNotes, isTrue);
+    test('timeOfDayGreeting returns morning, afternoon, and evening', () {
+      expect(timeOfDayGreeting(0), 'Good morning');
+      expect(timeOfDayGreeting(11), 'Good morning');
+      expect(timeOfDayGreeting(12), 'Good afternoon');
+      expect(timeOfDayGreeting(17), 'Good afternoon');
+      expect(timeOfDayGreeting(18), 'Good evening');
+      expect(timeOfDayGreeting(23), 'Good evening');
     });
+
+    testWidgets(
+      'renders dynamic greeting, cards, mastery ring, and action callbacks',
+      (WidgetTester tester) async {
+        bool resumed = false;
+        bool viewedNotes = false;
+        DateTime currentTime = DateTime(2026, 12, 9, 9, 30);
+
+        await tester.binding.setSurfaceSize(const Size(430, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: HomeScreen(
+              displayName: 'Alex',
+              clock: () => currentTime,
+              onResumeStudy: () => resumed = true,
+              onViewAllNotes: () => viewedNotes = true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Good morning,'), findsOneWidget);
+        expect(find.text('Alex!'), findsOneWidget);
+        expect(find.text('Keep it up!'), findsOneWidget);
+        expect(find.text('Time to study'), findsOneWidget);
+        expect(find.text('Continue Studying'), findsOneWidget);
+        expect(find.text('Jump back in'), findsOneWidget);
+        expect(find.text('Your Progress so far'), findsOneWidget);
+        expect(find.text('70%'), findsOneWidget);
+        expect(find.text('28 / 40 Cards mastered'), findsOneWidget);
+
+        // AppLifecycleState.resumed updates the greeting when time moves to afternoon/evening.
+        currentTime = DateTime(2026, 12, 9, 14, 0);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(find.text('Good afternoon,'), findsOneWidget);
+
+        currentTime = DateTime(2026, 12, 9, 20, 0);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(find.text('Good evening,'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('home_resume_button')));
+        await tester.pump();
+        expect(resumed, isTrue);
+
+        await tester.tap(
+          find.byKey(const ValueKey('home_view_all_notes_button')),
+        );
+        await tester.pump();
+        expect(viewedNotes, isTrue);
+      },
+    );
   });
 
   group('Cosmic AccountScreen, Profile Modal, and EditProfileScreen', () {
@@ -183,7 +214,9 @@ void main() {
         expect(find.text('Edit Profile'), findsOneWidget);
 
         // Tap Edit Profile -> EditProfileScreen.
-        await tester.tap(find.byKey(const ValueKey('profile_modal_edit_button')));
+        await tester.tap(
+          find.byKey(const ValueKey('profile_modal_edit_button')),
+        );
         await tester.pumpAndSettle();
 
         expect(find.byType(EditProfileScreen), findsOneWidget);
@@ -197,7 +230,9 @@ void main() {
           find.byKey(const ValueKey('edit_profile_username_field')),
           'Cosmic Scholar',
         );
-        await tester.tap(find.byKey(const ValueKey('edit_profile_save_button')));
+        await tester.tap(
+          find.byKey(const ValueKey('edit_profile_save_button')),
+        );
         await tester.pumpAndSettle();
 
         expect(find.text('Save changes?'), findsOneWidget);
@@ -208,8 +243,9 @@ void main() {
         expect(find.text('Cosmic Scholar'), findsOneWidget);
 
         // Tap Sign Out and confirm Cosmic dialog.
-        final Finder signOutBtn =
-            find.byKey(const ValueKey('account_sign_out_button'));
+        final Finder signOutBtn = find.byKey(
+          const ValueKey('account_sign_out_button'),
+        );
         await tester.ensureVisible(signOutBtn);
         await tester.tap(signOutBtn);
         await tester.pumpAndSettle();

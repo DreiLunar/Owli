@@ -1,7 +1,8 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/accessibility/accessibility_preferences.dart';
@@ -45,8 +46,19 @@ class AccountScreen extends StatefulWidget {
 
 class _AccountScreenState extends State<AccountScreen> {
   String? _editedDisplayName;
+  bool _isSigningOut = false;
   bool _isDeletingAccount = false;
   bool _isExportingData = false;
+
+  @override
+  void didUpdateWidget(covariant AccountScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.displayName != widget.displayName &&
+        widget.displayName != null &&
+        widget.displayName!.trim().isNotEmpty) {
+      _editedDisplayName = null;
+    }
+  }
 
   User? get _currentUser =>
       Firebase.apps.isNotEmpty ? FirebaseAuth.instance.currentUser : null;
@@ -77,6 +89,7 @@ class _AccountScreenState extends State<AccountScreen> {
   }
 
   Future<void> _signOut() async {
+    if (_isSigningOut) return;
     final bool? confirmed = await showCosmicConfirmDialog(
       context,
       title: 'Sign out?',
@@ -85,16 +98,32 @@ class _AccountScreenState extends State<AccountScreen> {
       isDestructive: false,
     );
     if (!mounted || confirmed != true) return;
-    if (widget.onSignOutAsync != null) {
-      await widget.onSignOutAsync!();
-      return;
-    }
-    if (widget.onSignOut != null) {
-      widget.onSignOut!();
-      return;
-    }
-    if (Firebase.apps.isNotEmpty) {
-      await AuthRepository().signOut();
+
+    setState(() => _isSigningOut = true);
+    try {
+      if (widget.onSignOutAsync != null) {
+        await widget.onSignOutAsync!();
+        return;
+      }
+      if (widget.onSignOut != null) {
+        widget.onSignOut!();
+        return;
+      }
+      if (Firebase.apps.isNotEmpty) {
+        await AuthRepository().signOut();
+      }
+      if (!mounted) return;
+      GoRouter.maybeOf(context)?.go('/login');
+    } catch (error) {
+      if (mounted) {
+        showCosmicSnackBar(
+          context,
+          'Could not sign out: $error',
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSigningOut = false);
     }
   }
 
@@ -236,9 +265,7 @@ class _AccountScreenState extends State<AccountScreen> {
                       activeTrackColor: AppColors.softLavender,
                       title: Text(
                         'High contrast',
-                        style: AppTypography.cardTitle().copyWith(
-                          fontSize: 15,
-                        ),
+                        style: AppTypography.cardTitle().copyWith(fontSize: 15),
                       ),
                       subtitle: Text(
                         'Enable high-contrast accessibility behavior.',
@@ -256,9 +283,7 @@ class _AccountScreenState extends State<AccountScreen> {
                       activeTrackColor: AppColors.softLavender,
                       title: Text(
                         'Reduce motion',
-                        style: AppTypography.cardTitle().copyWith(
-                          fontSize: 15,
-                        ),
+                        style: AppTypography.cardTitle().copyWith(fontSize: 15),
                       ),
                       subtitle: Text(
                         'Reduce non-essential app animations.',
@@ -359,9 +384,9 @@ class _AccountScreenState extends State<AccountScreen> {
                   children: <Widget>[
                     Expanded(
                       child: FilledButton(
-                        onPressed: () => Navigator.of(
-                          dialogContext,
-                        ).pop(AccountExportFormat.csv),
+                        onPressed: () =>
+                            Navigator.of(dialogContext)
+                                .pop(AccountExportFormat.csv),
                         style: FilledButton.styleFrom(
                           backgroundColor: AppColors.softLavender,
                           foregroundColor: AppColors.deepPlum,
@@ -377,9 +402,9 @@ class _AccountScreenState extends State<AccountScreen> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: FilledButton(
-                        onPressed: () => Navigator.of(
-                          dialogContext,
-                        ).pop(AccountExportFormat.json),
+                        onPressed: () =>
+                            Navigator.of(dialogContext)
+                                .pop(AccountExportFormat.json),
                         style: FilledButton.styleFrom(
                           backgroundColor: AppColors.cosmicViolet,
                           foregroundColor: Colors.white,
@@ -552,7 +577,10 @@ class _AccountScreenState extends State<AccountScreen> {
         builder: (BuildContext dialogContext) => Dialog(
           backgroundColor: Colors.transparent,
           elevation: 0,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 24,
+            vertical: 24,
+          ),
           child: CosmicModalEntrance(
             child: Container(
               width: double.infinity,
@@ -617,9 +645,9 @@ class _AccountScreenState extends State<AccountScreen> {
                             minimumSize: const Size(0, 48),
                             shape: const StadiumBorder(),
                           ),
-                          onPressed: () => Navigator.of(
-                            dialogContext,
-                          ).pop(passwordController.text),
+                          onPressed: () =>
+                              Navigator.of(dialogContext)
+                                  .pop(passwordController.text),
                           child: const Text(
                             'Continue',
                             style: TextStyle(fontWeight: FontWeight.w800),
@@ -720,246 +748,247 @@ class _AccountScreenState extends State<AccountScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: <Widget>[
-                const OwliMascotBadge(size: 88, showOrbits: true),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text('Account', style: AppTypography.display()),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Your Owli profile',
-                        style: AppTypography.screenSubtitle(),
-                      ),
-                      const SizedBox(height: 10),
-                      const FloatingTagPill(
-                        label: 'Hello there',
-                        dotColor: AppColors.warmGold,
-                        tiltDegrees: -2.5,
-                      ),
-                      const SizedBox(height: 6),
-                      const Padding(
-                        padding: EdgeInsets.only(left: 56),
-                        child: FloatingTagPill(
-                          label: 'All set',
-                          dotColor: AppColors.brightAqua,
-                          tiltDegrees: 2.5,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  const OwliMascotBadge(size: 88, showOrbits: true),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text('Account', style: AppTypography.display()),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Your Owli profile',
+                          style: AppTypography.screenSubtitle(),
                         ),
+                        const SizedBox(height: 10),
+                        const FloatingTagPill(
+                          label: 'Hello there',
+                          dotColor: AppColors.warmGold,
+                          tiltDegrees: -2.5,
+                        ),
+                        const SizedBox(height: 6),
+                        const Padding(
+                          padding: EdgeInsets.only(left: 56),
+                          child: FloatingTagPill(
+                            label: 'All set',
+                            dotColor: AppColors.brightAqua,
+                            tiltDegrees: 2.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              CosmicEntrance(
+                index: 1,
+                child: CosmicCard(
+                  key: const ValueKey('account_profile_card'),
+                  showBackPlate: true,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 18,
+                  ),
+                  onTap: _openProfileModal,
+                  child: Row(
+                    children: <Widget>[
+                      Container(
+                        width: 56,
+                        height: 56,
+                        padding: const EdgeInsets.all(4),
+                        decoration: const BoxDecoration(
+                          color: AppColors.softLavender,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: AppColors.cosmicViolet,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            Icons.person_outline_rounded,
+                            color: Colors.white,
+                            size: 26,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              resolvedName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTypography.sectionTitle().copyWith(
+                                fontSize: 19,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              resolvedEmail,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTypography.bodyMuted().copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        color: AppColors.deepPlum,
+                        size: 28,
                       ),
                     ],
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 18),
-            CosmicEntrance(
-              index: 1,
-              child: CosmicCard(
-                key: const ValueKey('account_profile_card'),
-                showBackPlate: true,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 18,
-                ),
-                onTap: _openProfileModal,
-                child: Row(
-                  children: <Widget>[
-                    Container(
-                      width: 56,
-                      height: 56,
-                      padding: const EdgeInsets.all(4),
-                      decoration: const BoxDecoration(
-                        color: AppColors.softLavender,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: AppColors.cosmicViolet,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          Icons.person_outline_rounded,
-                          color: Colors.white,
-                          size: 26,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            resolvedName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTypography.sectionTitle().copyWith(
-                              fontSize: 19,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            resolvedEmail,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTypography.bodyMuted().copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    const Icon(
-                      Icons.chevron_right_rounded,
-                      color: AppColors.deepPlum,
-                      size: 28,
-                    ),
-                  ],
+              ),
+              const SizedBox(height: 18),
+              Text(
+                'App Info',
+                style: AppTypography.sectionTitle(color: Colors.white)
+                    .copyWith(fontSize: 17),
+              ),
+              const SizedBox(height: 10),
+              const CosmicEntrance(
+                index: 2,
+                child: _AppInfoCard(
+                  icon: Icons.auto_awesome_outlined,
+                  iconBackground: AppColors.softLavender,
+                  iconColor: AppColors.cosmicViolet,
+                  label: 'App Version',
+                  value: 'v1.0.0 (MVP)',
                 ),
               ),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              'App Info',
-              style: AppTypography.sectionTitle(color: Colors.white).copyWith(
-                fontSize: 17,
-              ),
-            ),
-            const SizedBox(height: 10),
-            const CosmicEntrance(
-              index: 2,
-              child: _AppInfoCard(
-                icon: Icons.auto_awesome_outlined,
-                iconBackground: AppColors.softLavender,
-                iconColor: AppColors.cosmicViolet,
-                label: 'App Version',
-                value: 'v1.0.0 (MVP)',
-              ),
-            ),
-            const SizedBox(height: 10),
-            const CosmicEntrance(
-              index: 3,
-              child: _AppInfoCard(
-                icon: Icons.check_rounded,
-                iconBackground: AppColors.warmCream,
-                iconColor: AppColors.warmCreamForeground,
-                label: 'Sync Status',
-                value: 'Connected to Firebase',
-              ),
-            ),
-            const SizedBox(height: 10),
-            CosmicEntrance(
-              index: 4,
-              child: _SoundEffectsToggleCard(
-                onOpenSettings: () =>
-                    unawaited(showSoundHapticsSettingsSheet(context)),
-                onToggle: (bool enabled) async {
-                  await OwliSoundService.instance.setMasterEnabled(enabled);
-                  if (enabled) {
-                    unawaited(OwliSoundService.instance.playHoot());
-                  }
-                },
-              ),
-            ),
-            const SizedBox(height: 14),
-            OutlinedButton.icon(
-              key: const ValueKey('account_accessibility_button'),
-              onPressed: _openAccessibilitySettings,
-              icon: const Icon(Icons.accessibility_new_rounded),
-              label: const Text(
-                'Accessibility Settings',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              style: OutlinedButton.styleFrom(
-                backgroundColor: Colors.white.withValues(alpha: 0.14),
-                foregroundColor: Colors.white,
-                side: BorderSide(
-                  color: AppColors.moonLavender.withValues(alpha: 0.55),
-                  width: 1.2,
+              const SizedBox(height: 10),
+              const CosmicEntrance(
+                index: 3,
+                child: _AppInfoCard(
+                  icon: Icons.check_rounded,
+                  iconBackground: AppColors.warmCream,
+                  iconColor: AppColors.warmCreamForeground,
+                  label: 'Sync Status',
+                  value: 'Connected to Firebase',
                 ),
-                minimumSize: const Size(double.infinity, 48),
-                shape: const StadiumBorder(),
               ),
-            ),
-            const SizedBox(height: 14),
-            if (_currentUser != null) ...<Widget>[
+              const SizedBox(height: 10),
               CosmicEntrance(
                 index: 4,
-                child: OutlinedButton.icon(
-                  key: const ValueKey('account_export_data_button'),
-                  onPressed: _isExportingData ? null : _exportData,
-                  icon: const Icon(Icons.download_outlined),
-                  label: Text(
-                    _isExportingData ? 'Preparing export…' : 'Export My Data',
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: Colors.white.withValues(alpha: 0.14),
-                    foregroundColor: Colors.white,
-                    side: BorderSide(
-                      color: AppColors.moonLavender.withValues(alpha: 0.55),
-                      width: 1.2,
-                    ),
-                    minimumSize: const Size(double.infinity, 50),
-                    shape: const StadiumBorder(),
-                  ),
+                child: _SoundEffectsToggleCard(
+                  onOpenSettings: () =>
+                      unawaited(showSoundHapticsSettingsSheet(context)),
+                  onToggle: (bool enabled) async {
+                    await OwliSoundService.instance.setMasterEnabled(enabled);
+                    if (enabled) {
+                      unawaited(OwliSoundService.instance.playHoot());
+                    }
+                  },
                 ),
               ),
-              const SizedBox(height: 12),
-            ],
-            CosmicEntrance(
-              index: 5,
-              child: ElevatedButton(
-                key: const ValueKey('account_sign_out_button'),
-                onPressed: _signOut,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.cardSurface,
-                  foregroundColor: AppColors.destructiveRed,
-                  minimumSize: const Size(double.infinity, 52),
+              const SizedBox(height: 14),
+              OutlinedButton.icon(
+                key: const ValueKey('account_accessibility_button'),
+                onPressed: _openAccessibilitySettings,
+                icon: const Icon(Icons.accessibility_new_rounded),
+                label: const Text(
+                  'Accessibility Settings',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: Colors.white.withValues(alpha: 0.14),
+                  foregroundColor: Colors.white,
+                  side: BorderSide(
+                    color: AppColors.moonLavender.withValues(alpha: 0.55),
+                    width: 1.2,
+                  ),
+                  minimumSize: const Size(double.infinity, 48),
                   shape: const StadiumBorder(),
-                  elevation: 0,
-                ),
-                child: const Text(
-                  'Sign Out',
-                  style: TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w800,
-                  ),
                 ),
               ),
-            ),
-            if (_currentUser != null) ...<Widget>[
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
+              if (_currentUser != null) ...<Widget>[
+                CosmicEntrance(
+                  index: 4,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('account_export_data_button'),
+                    onPressed: _isExportingData ? null : _exportData,
+                    icon: const Icon(Icons.download_outlined),
+                    label: Text(
+                      _isExportingData ? 'Preparing export…' : 'Export My Data',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: Colors.white.withValues(alpha: 0.14),
+                      foregroundColor: Colors.white,
+                      side: BorderSide(
+                        color: AppColors.moonLavender.withValues(alpha: 0.55),
+                        width: 1.2,
+                      ),
+                      minimumSize: const Size(double.infinity, 50),
+                      shape: const StadiumBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               CosmicEntrance(
                 index: 5,
-                child: OutlinedButton(
-                  key: const ValueKey('account_delete_button'),
-                  onPressed: _isDeletingAccount ? null : _deleteAccount,
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: AppColors.destructiveRed.withValues(
-                      alpha: 0.18,
-                    ),
-                    foregroundColor: const Color(0xFFFFD5D5),
-                    side: BorderSide(
-                      color: AppColors.destructiveRed.withValues(alpha: 0.78),
-                      width: 1.3,
-                    ),
-                    minimumSize: const Size(double.infinity, 50),
+                child: ElevatedButton(
+                  key: const ValueKey('account_sign_out_button'),
+                  onPressed: _isSigningOut ? null : _signOut,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.cardSurface,
+                    foregroundColor: AppColors.destructiveRed,
+                    minimumSize: const Size(double.infinity, 52),
                     shape: const StadiumBorder(),
+                    elevation: 0,
                   ),
                   child: Text(
-                    _isDeletingAccount ? 'Deleting account…' : 'Delete Account',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
+                    _isSigningOut ? 'Signing out…' : 'Sign Out',
+                    style: const TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
               ),
+              if (_currentUser != null) ...<Widget>[
+                const SizedBox(height: 12),
+                CosmicEntrance(
+                  index: 5,
+                  child: OutlinedButton(
+                    key: const ValueKey('account_delete_button'),
+                    onPressed: _isDeletingAccount ? null : _deleteAccount,
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: AppColors.destructiveRed.withValues(
+                        alpha: 0.18,
+                      ),
+                      foregroundColor: const Color(0xFFFFD5D5),
+                      side: BorderSide(
+                        color: AppColors.destructiveRed.withValues(alpha: 0.78),
+                        width: 1.3,
+                      ),
+                      minimumSize: const Size(double.infinity, 50),
+                      shape: const StadiumBorder(),
+                    ),
+                    child: Text(
+                      _isDeletingAccount
+                          ? 'Deleting account…'
+                          : 'Delete Account',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ),
+              ],
             ],
-          ],
           ),
         ),
       ),

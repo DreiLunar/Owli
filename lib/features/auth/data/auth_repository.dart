@@ -1,10 +1,30 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show Listenable, ValueNotifier, kIsWeb;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+
+class _CachedDisplayName {
+  const _CachedDisplayName({required this.uid, required this.name});
+
+  final String uid;
+  final String name;
+}
 
 class AuthRepository {
   final _auth = FirebaseAuth.instance;
   final _db = FirebaseFirestore.instance;
+
+  static final ValueNotifier<_CachedDisplayName?> _liveDisplayName =
+      ValueNotifier<_CachedDisplayName?>(null);
+
+  static Listenable get displayNameListenable => _liveDisplayName;
+
+  static String? cachedDisplayNameFor(String? uid) {
+    final _CachedDisplayName? cached = _liveDisplayName.value;
+    if (uid == null || cached == null || cached.uid != uid) return null;
+    return cached.name;
+  }
 
   Stream<User?> authChanges() => _auth.idTokenChanges();
   User? get currentUser => _auth.currentUser;
@@ -12,17 +32,79 @@ class AuthRepository {
   Stream<String?> displayNameChanges() {
     final user = currentUser;
     if (user == null) return Stream<String?>.value(null);
+    final String uid = user.uid;
 
-    return _db.collection('users').doc(user.uid).snapshots().map((snapshot) {
-      final storedName = snapshot.data()?['name'];
-      if (storedName is String && storedName.trim().isNotEmpty) {
-        return storedName.trim();
-      }
-      final authName = user.displayName?.trim();
+    late final StreamController<String?> controller;
+    StreamSubscription<User?>? authSub;
+    StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? docSub;
+    User? latestUser = user;
+    String? latestFirestoreName;
+    String? lastEmitted;
+    bool hasEmitted = false;
+
+    String? resolveName() {
+      final User? activeUser = latestUser;
+      if (activeUser == null || activeUser.uid != uid) return null;
+
+      final String? cached = cachedDisplayNameFor(uid);
+      if (cached != null && cached.isNotEmpty) return cached;
+
+      final String? authName = activeUser.displayName?.trim();
       if (authName != null && authName.isNotEmpty) return authName;
-      final email = user.email?.trim();
-      return email == null || email.isEmpty ? null : email.split('@').first;
-    });
+
+      final String? stored = latestFirestoreName?.trim();
+      if (stored != null && stored.isNotEmpty) return stored;
+
+      final String? email = activeUser.email?.trim();
+      if (email != null && email.isNotEmpty) {
+        return email.split('@').first;
+      }
+      return null;
+    }
+
+    void emitCurrent() {
+      if (controller.isClosed) return;
+      final String? next = resolveName();
+      if (!hasEmitted || next != lastEmitted) {
+        hasEmitted = true;
+        lastEmitted = next;
+        controller.add(next);
+      }
+    }
+
+    void onCachedChange() => emitCurrent();
+
+    controller = StreamController<String?>(
+      onListen: () {
+        emitCurrent();
+        _liveDisplayName.addListener(onCachedChange);
+        authSub = _auth.userChanges().listen((User? updatedUser) {
+          latestUser = updatedUser;
+          emitCurrent();
+        });
+        docSub = _db
+            .collection('users')
+            .doc(uid)
+            .snapshots()
+            .listen(
+              (DocumentSnapshot<Map<String, dynamic>> snapshot) {
+                final dynamic raw = snapshot.data()?['name'];
+                latestFirestoreName = raw is String ? raw.trim() : null;
+                emitCurrent();
+              },
+              onError: (_) {
+                emitCurrent();
+              },
+            );
+      },
+      onCancel: () async {
+        _liveDisplayName.removeListener(onCachedChange);
+        await authSub?.cancel();
+        await docSub?.cancel();
+      },
+    );
+
+    return controller.stream;
   }
 
   Future<void> updateDisplayName(String name) async {
@@ -32,6 +114,8 @@ class AuthRepository {
     if (cleanName.isEmpty) throw ArgumentError('Name cannot be empty.');
 
     await user.updateDisplayName(cleanName);
+    await user.reload();
+    _liveDisplayName.value = _CachedDisplayName(uid: user.uid, name: cleanName);
     await _db.collection('users').doc(user.uid).set({
       'name': cleanName,
       'updatedAt': FieldValue.serverTimestamp(),
@@ -39,18 +123,24 @@ class AuthRepository {
   }
 
   Future<void> signUp(String name, String email, String password) async {
-    final UserCredential credential = await _auth.createUserWithEmailAndPassword(
-      email: email.trim(),
-      password: password,
-    );
+    final UserCredential credential = await _auth
+        .createUserWithEmailAndPassword(
+          email: email.trim(),
+          password: password,
+        );
     final User user = credential.user!;
-    await user.updateDisplayName(name.trim());
+    final String cleanName = name.trim();
+    await user.updateDisplayName(cleanName);
+    await user.reload();
+    _liveDisplayName.value = _CachedDisplayName(uid: user.uid, name: cleanName);
     await user.sendEmailVerification();
   }
 
   Future<void> signIn(String email, String password) async {
     await _auth.signInWithEmailAndPassword(
-        email: email.trim(), password: password);
+      email: email.trim(),
+      password: password,
+    );
   }
 
   Future<void> resendVerificationEmail() async {
@@ -71,10 +161,11 @@ class AuthRepository {
     // the updated email_verified claim immediately.
     await refreshedUser.getIdToken(true);
 
-    final DocumentReference<Map<String, dynamic>> profileRef =
-        _db.collection('users').doc(refreshedUser.uid);
-    final DocumentSnapshot<Map<String, dynamic>> profile =
-        await profileRef.get();
+    final DocumentReference<Map<String, dynamic>> profileRef = _db
+        .collection('users')
+        .doc(refreshedUser.uid);
+    final DocumentSnapshot<Map<String, dynamic>> profile = await profileRef
+        .get();
     final Map<String, Object?> profileData = <String, Object?>{
       'name': refreshedUser.displayName?.trim() ?? '',
       'email': refreshedUser.email ?? '',
@@ -100,18 +191,27 @@ class AuthRepository {
         .map((UserInfo provider) => provider.providerId)
         .toSet();
     if (!providerIds.contains(providerId)) {
-      throw StateError('That sign-in provider is no longer linked to this account.');
+      throw StateError(
+        'That sign-in provider is no longer linked to this account.',
+      );
     }
 
     if (providerId == 'password') {
       final String? email = user.email;
-      if (email == null || email.isEmpty || password == null || password.isEmpty) {
+      if (email == null ||
+          email.isEmpty ||
+          password == null ||
+          password.isEmpty) {
         throw StateError('Enter your password to confirm account deletion.');
       }
       await user.reauthenticateWithCredential(
         EmailAuthProvider.credential(email: email, password: password),
       );
-    } else if (!<String>{'phone', 'firebase', 'anonymous'}.contains(providerId)) {
+    } else if (!<String>{
+      'phone',
+      'firebase',
+      'anonymous',
+    }.contains(providerId)) {
       final OAuthProvider provider = OAuthProvider(providerId);
       if (kIsWeb) {
         await user.reauthenticateWithPopup(provider);
@@ -128,8 +228,9 @@ class AuthRepository {
     }
 
     final String uid = user.uid;
-    final CollectionReference<Map<String, dynamic>> notes =
-        _db.collection('notes');
+    final CollectionReference<Map<String, dynamic>> notes = _db.collection(
+      'notes',
+    );
     await _deleteOwnedDocuments(notes.where('ownerId', isEqualTo: uid));
 
     await _deleteOwnedDocuments(
@@ -148,8 +249,8 @@ class AuthRepository {
           'updatedAt': FieldValue.serverTimestamp(),
         });
       }
-      final CollectionReference<Map<String, dynamic>> cards =
-          deck.reference.collection('cards');
+      final CollectionReference<Map<String, dynamic>> cards = deck.reference
+          .collection('cards');
       await _deleteOwnedDocuments(cards);
       await deck.reference.delete();
     }
@@ -202,9 +303,7 @@ class AuthRepository {
     await user.delete();
   }
 
-  Future<void> _deleteOwnedDocuments(
-    Query<Map<String, dynamic>> query,
-  ) async {
+  Future<void> _deleteOwnedDocuments(Query<Map<String, dynamic>> query) async {
     while (true) {
       final QuerySnapshot<Map<String, dynamic>> page = await query
           .limit(400)

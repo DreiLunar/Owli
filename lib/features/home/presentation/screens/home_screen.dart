@@ -1,4 +1,5 @@
-﻿import 'dart:math' as math;
+import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -7,7 +8,15 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../core/widgets/cosmic_widgets.dart';
+import '../../../auth/data/auth_repository.dart';
 import '../../../flashcards/domain/services/pomodoro_timer_controller.dart';
+
+/// Returns a time-of-day greeting for the given 24-hour clock [hour].
+String timeOfDayGreeting(int hour) {
+  if (hour < 12) return 'Good morning';
+  if (hour < 18) return 'Good afternoon';
+  return 'Good evening';
+}
 
 /// Preview model for a recent note shown in Home's "Jump back in" section.
 class HomeRecentNote {
@@ -47,6 +56,7 @@ class HomeScreen extends StatefulWidget {
     this.weeklyFocusMinutes = 0,
     this.weeklyFocusGoalMinutes = 120,
     this.showBackground = true,
+    this.clock,
   });
 
   final VoidCallback? onResumeStudy;
@@ -66,13 +76,19 @@ class HomeScreen extends StatefulWidget {
   final int weeklyFocusMinutes;
   final int weeklyFocusGoalMinutes;
   final bool showBackground;
+  final DateTime Function()? clock;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
-  final ValueNotifier<double> _scrollOffsetNotifier = ValueNotifier<double>(0.0);
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  final ValueNotifier<double> _scrollOffsetNotifier = ValueNotifier<double>(
+    0.0,
+  );
+  StreamSubscription<User?>? _userChangesSubscription;
+  User? _liveUser;
+  late String _greeting;
 
   static const List<HomeRecentNote> _defaultRecentNotes = <HomeRecentNote>[
     HomeRecentNote(
@@ -90,20 +106,83 @@ class _HomeScreenState extends State<HomeScreen> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _greeting = _computeGreeting();
+    if (Firebase.apps.isNotEmpty) {
+      _liveUser = FirebaseAuth.instance.currentUser;
+      _userChangesSubscription = FirebaseAuth.instance.userChanges().listen((
+        User? user,
+      ) {
+        if (!mounted) return;
+        setState(() {
+          _liveUser = user;
+        });
+      });
+      AuthRepository.displayNameListenable.addListener(
+        _handleProfileNameChange,
+      );
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      final String nextGreeting = _computeGreeting();
+      if (nextGreeting != _greeting) {
+        setState(() => _greeting = nextGreeting);
+      }
+    }
+  }
+
+  void _handleProfileNameChange() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _userChangesSubscription?.cancel();
+    if (Firebase.apps.isNotEmpty) {
+      AuthRepository.displayNameListenable.removeListener(
+        _handleProfileNameChange,
+      );
+    }
     _scrollOffsetNotifier.dispose();
     super.dispose();
   }
 
+  String _computeGreeting() {
+    final DateTime now = widget.clock?.call() ?? DateTime.now();
+    return timeOfDayGreeting(now.hour);
+  }
+
   String _resolveUserName() {
+    if (Firebase.apps.isNotEmpty) {
+      final User? activeUser = _liveUser ?? FirebaseAuth.instance.currentUser;
+      final String? cached = AuthRepository.cachedDisplayNameFor(
+        activeUser?.uid,
+      );
+      if (cached != null && cached.isNotEmpty) {
+        return cached;
+      }
+      final String? firebaseName = activeUser?.displayName?.trim();
+      if (firebaseName != null && firebaseName.isNotEmpty) {
+        return firebaseName;
+      }
+    }
     if (widget.displayName != null && widget.displayName!.trim().isNotEmpty) {
       return widget.displayName!.trim();
     }
     if (Firebase.apps.isNotEmpty) {
-      final String? firebaseName =
-          FirebaseAuth.instance.currentUser?.displayName?.trim();
-      if (firebaseName != null && firebaseName.isNotEmpty) {
-        return firebaseName;
+      final String? email = (_liveUser ?? FirebaseAuth.instance.currentUser)
+          ?.email
+          ?.trim();
+      if (email != null && email.isNotEmpty) {
+        return email.split('@').first;
       }
     }
     return 'User';
@@ -111,14 +190,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final String greeting = _computeGreeting();
+    _greeting = greeting;
     final String userName = _resolveUserName();
     final String deckTitle = widget.activeDeckTitle ?? 'Biology 101';
     final List<HomeRecentNote> visibleNotes =
         widget.recentNotes ?? _defaultRecentNotes;
     final int masteryPercent = widget.totalCardsCount > 0
-        ? ((widget.learnedCount / widget.totalCardsCount) * 100)
-            .round()
-            .clamp(0, 100)
+        ? ((widget.learnedCount / widget.totalCardsCount) * 100).round().clamp(
+            0,
+            100,
+          )
         : 0;
 
     final Widget scaffold = Scaffold(
@@ -139,105 +221,106 @@ class _HomeScreenState extends State<HomeScreen> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(20, 18, 20, 116),
             children: <Widget>[
-                _HomeHeader(
-                  userName: userName,
-                  streakDays: widget.streakDays,
-                  onSearch: widget.onSearch,
+              _HomeHeader(
+                greeting: greeting,
+                userName: userName,
+                streakDays: widget.streakDays,
+                onSearch: widget.onSearch,
+                onOpenStudyTools: widget.onOpenStudyTools,
+              ),
+              const SizedBox(height: 12),
+
+              CosmicEntrance(
+                index: 0,
+                child: _FocusAndStreaksCard(
+                  todayFocusMinutes: widget.todayFocusMinutes,
+                  weeklyFocusMinutes: widget.weeklyFocusMinutes,
+                  weeklyFocusGoalMinutes: widget.weeklyFocusGoalMinutes,
                   onOpenStudyTools: widget.onOpenStudyTools,
                 ),
-                const SizedBox(height: 12),
+              ),
+              const SizedBox(height: 12),
 
-                CosmicEntrance(
-                  index: 0,
-                  child: _FocusAndStreaksCard(
-                    todayFocusMinutes: widget.todayFocusMinutes,
-                    weeklyFocusMinutes: widget.weeklyFocusMinutes,
-                    weeklyFocusGoalMinutes: widget.weeklyFocusGoalMinutes,
-                    onOpenStudyTools: widget.onOpenStudyTools,
+              CosmicEntrance(
+                index: 1,
+                child: CosmicCard(
+                  showBackPlate: true,
+                  enableShimmer: true,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 20,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      CosmicIconBadge(
+                        icon: Icons.style_rounded,
+                        tone: CosmicBadgeTone.violet,
+                        size: 46,
+                        iconSize: 22,
+                        borderRadius: BorderRadius.circular(15),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            const Text(
+                              'Continue Studying',
+                              style: TextStyle(
+                                color: AppColors.mutedPlum,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              deckTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: AppColors.deepPlum,
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.3,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${widget.activeDeckCardCount} cards',
+                              style: const TextStyle(
+                                color: AppColors.mutedPlum,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      ElevatedButton(
+                        key: const ValueKey('home_resume_button'),
+                        onPressed: widget.onResumeStudy,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primaryPurple,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size(98, 46),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 12,
+                          ),
+                          shape: const StadiumBorder(),
+                        ),
+                        child: const Text(
+                          'Resume',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 12),
-
-                CosmicEntrance(
-                  index: 1,
-                  child: CosmicCard(
-                    showBackPlate: true,
-                    enableShimmer: true,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 20,
-                    ),
-                child: Row(
-                  children: <Widget>[
-                    CosmicIconBadge(
-                      icon: Icons.style_rounded,
-                      tone: CosmicBadgeTone.violet,
-                      size: 46,
-                      iconSize: 22,
-                      borderRadius: BorderRadius.circular(15),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          const Text(
-                            'Continue Studying',
-                            style: TextStyle(
-                              color: AppColors.mutedPlum,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            deckTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: AppColors.deepPlum,
-                              fontSize: 22,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.3,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '${widget.activeDeckCardCount} cards',
-                            style: const TextStyle(
-                              color: AppColors.mutedPlum,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    ElevatedButton(
-                      key: const ValueKey('home_resume_button'),
-                      onPressed: widget.onResumeStudy,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primaryPurple,
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size(98, 46),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 12,
-                        ),
-                        shape: const StadiumBorder(),
-                      ),
-                      child: const Text(
-                        'Resume',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
               ),
               const SizedBox(height: 22),
 
@@ -340,70 +423,70 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: CosmicCard(
                   showBackPlate: false,
                   padding: const EdgeInsets.all(20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    const Text(
-                      'Your Progress so far',
-                      style: TextStyle(
-                        color: AppColors.deepPlum,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const Text(
+                        'Your Progress so far',
+                        style: TextStyle(
+                          color: AppColors.deepPlum,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 18),
-                    Row(
-                      children: <Widget>[
-                        _SegmentedMasteryRing(
-                          percent: masteryPercent,
-                          size: 122,
-                        ),
-                        const SizedBox(width: 18),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: <Widget>[
-                              _ProgressStatPill(
-                                value: '${widget.notesCount}',
-                                label: 'Notes',
-                                backgroundColor: AppColors.softLavender,
-                                valueColor: const Color(0xFF4C1D95),
-                                labelColor: const Color(0xFF4C1D95),
-                              ),
-                              const SizedBox(height: 8),
-                              _ProgressStatPill(
-                                value: '${widget.decksCount}',
-                                label: 'Decks',
-                                backgroundColor: AppColors.primaryPurple,
-                                valueColor: Colors.white,
-                                labelColor: Colors.white,
-                              ),
-                              const SizedBox(height: 8),
-                              _ProgressStatPill(
-                                value: '${widget.learnedCount}',
-                                label: 'Learned',
-                                backgroundColor: AppColors.warmCream,
-                                valueColor: AppColors.warmCreamForeground,
-                                labelColor: AppColors.warmCreamForeground,
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                '${widget.learnedCount} / ${widget.totalCardsCount} Cards mastered',
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: AppColors.mutedPlum,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
+                      const SizedBox(height: 18),
+                      Row(
+                        children: <Widget>[
+                          _SegmentedMasteryRing(
+                            percent: masteryPercent,
+                            size: 122,
                           ),
-                        ),
-                      ],
-                    ),
-                  ],
+                          const SizedBox(width: 18),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                _ProgressStatPill(
+                                  value: '${widget.notesCount}',
+                                  label: 'Notes',
+                                  backgroundColor: AppColors.softLavender,
+                                  valueColor: const Color(0xFF4C1D95),
+                                  labelColor: const Color(0xFF4C1D95),
+                                ),
+                                const SizedBox(height: 8),
+                                _ProgressStatPill(
+                                  value: '${widget.decksCount}',
+                                  label: 'Decks',
+                                  backgroundColor: AppColors.primaryPurple,
+                                  valueColor: Colors.white,
+                                  labelColor: Colors.white,
+                                ),
+                                const SizedBox(height: 8),
+                                _ProgressStatPill(
+                                  value: '${widget.learnedCount}',
+                                  label: 'Learned',
+                                  backgroundColor: AppColors.warmCream,
+                                  valueColor: AppColors.warmCreamForeground,
+                                  labelColor: AppColors.warmCreamForeground,
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  '${widget.learnedCount} / ${widget.totalCardsCount} Cards mastered',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    color: AppColors.mutedPlum,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
               ),
             ],
           ),
@@ -418,10 +501,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return ValueListenableBuilder<double>(
       valueListenable: _scrollOffsetNotifier,
       builder: (BuildContext context, double scrollOffset, Widget? child) {
-        return CosmicBackground(
-          scrollOffset: scrollOffset,
-          child: child!,
-        );
+        return CosmicBackground(scrollOffset: scrollOffset, child: child!);
       },
       child: scaffold,
     );
@@ -430,12 +510,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
 class _HomeHeader extends StatelessWidget {
   const _HomeHeader({
+    required this.greeting,
     required this.userName,
     required this.streakDays,
     this.onSearch,
     this.onOpenStudyTools,
   });
 
+  final String greeting;
   final String userName;
   final int streakDays;
   final VoidCallback? onSearch;
@@ -454,9 +536,9 @@ class _HomeHeader extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text(
-                'Good Morning,',
-                style: TextStyle(
+              Text(
+                '$greeting,',
+                style: const TextStyle(
                   color: Colors.white,
                   fontSize: 30,
                   fontWeight: FontWeight.w800,
@@ -777,10 +859,7 @@ class _TinyHeaderPill extends StatelessWidget {
 }
 
 class _RecentNoteTile extends StatelessWidget {
-  const _RecentNoteTile({
-    required this.note,
-    this.onTap,
-  });
+  const _RecentNoteTile({required this.note, this.onTap});
 
   final HomeRecentNote note;
   final VoidCallback? onTap;
@@ -909,10 +988,7 @@ class _ProgressStatPill extends StatelessWidget {
 }
 
 class _SegmentedMasteryRing extends StatefulWidget {
-  const _SegmentedMasteryRing({
-    required this.percent,
-    required this.size,
-  });
+  const _SegmentedMasteryRing({required this.percent, required this.size});
 
   final int percent;
   final double size;

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:owli/core/theme/app_colors.dart';
 import 'package:owli/features/flashcards/data/mock/mock_study_store.dart';
 import 'package:owli/features/flashcards/data/repositories/mock_study_repository.dart';
 import 'package:owli/features/flashcards/domain/models/deck.dart';
@@ -371,5 +372,58 @@ void main() {
 
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      'Study Decks header fits within narrow mobile padding and FilterChips have accessible contrast',
+      (tester) async {
+        await pumpLibrary(tester);
+        await tester.binding.setSurfaceSize(const Size(360, 780));
+        await tester.pumpAndSettle();
+
+        final Finder titleFinder = find.text('Study Decks');
+        final Finder createBtnFinder = find.byKey(
+          const ValueKey('create_deck_button'),
+        );
+        expect(titleFinder, findsOneWidget);
+        expect(createBtnFinder, findsOneWidget);
+
+        final Rect titleRect = tester.getRect(titleFinder);
+        final Rect createRect = tester.getRect(createBtnFinder);
+        final Text titleWidget = tester.widget<Text>(titleFinder);
+        expect(titleWidget.maxLines, 1);
+        expect(titleWidget.softWrap, isFalse);
+        expect(titleRect.height, lessThanOrEqualTo(32.0));
+        expect(titleRect.left, greaterThanOrEqualTo(20.0));
+        expect(createRect.right, lessThanOrEqualTo(340.0));
+
+        final FilterChip activeChip = tester.widget<FilterChip>(
+          find.widgetWithText(FilterChip, 'Decks'),
+        );
+        final FilterChip archiveChip = tester.widget<FilterChip>(
+          find.widgetWithText(FilterChip, 'Archive'),
+        );
+        expect(activeChip.selected, isTrue);
+        expect(activeChip.checkmarkColor, Colors.white);
+        expect(activeChip.selectedColor, AppColors.primaryPurple);
+        expect(activeChip.labelStyle?.color, Colors.white);
+        expect(archiveChip.selected, isFalse);
+        expect(archiveChip.backgroundColor, AppColors.softLavender);
+        expect(archiveChip.labelStyle?.color, AppColors.deepPlum);
+
+        await tester.tap(find.widgetWithText(FilterChip, 'Archive'));
+        await tester.pumpAndSettle();
+
+        final FilterChip updatedArchive = tester.widget<FilterChip>(
+          find.widgetWithText(FilterChip, 'Archive'),
+        );
+        final FilterChip updatedDecks = tester.widget<FilterChip>(
+          find.widgetWithText(FilterChip, 'Decks'),
+        );
+        expect(updatedArchive.selected, isTrue);
+        expect(updatedArchive.labelStyle?.color, Colors.white);
+        expect(updatedDecks.selected, isFalse);
+        expect(updatedDecks.labelStyle?.color, AppColors.deepPlum);
+      },
+    );
   });
 }

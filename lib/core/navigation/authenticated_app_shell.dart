@@ -16,12 +16,10 @@ class AuthenticatedAppShell extends StatefulWidget {
   const AuthenticatedAppShell({super.key});
 
   @override
-  State<AuthenticatedAppShell> createState() =>
-      _AuthenticatedAppShellState();
+  State<AuthenticatedAppShell> createState() => _AuthenticatedAppShellState();
 }
 
-class _AuthenticatedAppShellState
-    extends State<AuthenticatedAppShell> {
+class _AuthenticatedAppShellState extends State<AuthenticatedAppShell> {
   late final FirebaseStudyRepository _studyRepository;
   late final FallbackFlashcardGeneratorService _flashcardGeneratorService;
   late final FallbackAiStudyService _aiStudyService;
@@ -45,6 +43,10 @@ class _AuthenticatedAppShellState
     _displayNameStream = AuthRepository().displayNameChanges();
   }
 
+  Future<void> _signOut() async {
+    await AuthRepository().signOut();
+  }
+
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<String?>(
@@ -56,6 +58,7 @@ class _AuthenticatedAppShellState
         flashcardGeneratorService: _flashcardGeneratorService,
         aiStudyService: _aiStudyService,
         profileName: snapshot.data,
+        onSignOut: _signOut,
       ),
     );
   }

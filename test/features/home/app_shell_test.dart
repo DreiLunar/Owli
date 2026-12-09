@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:owli/core/navigation/app_shell.dart';
 import 'package:owli/core/theme/app_theme.dart';
 import 'package:owli/features/flashcards/data/repositories/mock_study_repository.dart';
+import 'package:owli/features/home/presentation/screens/home_screen.dart';
 
 void main() {
   testWidgets('AppShell renders 4 tabs and switches between screens', (
@@ -22,7 +23,10 @@ void main() {
     expect(find.text('Study'), findsWidgets);
     expect(find.text('Account'), findsOneWidget);
 
-    expect(find.text('Good Morning,'), findsOneWidget);
+    expect(
+      find.text('${timeOfDayGreeting(DateTime.now().hour)},'),
+      findsOneWidget,
+    );
 
     expect(find.text('Continue Studying'), findsOneWidget);
 
