@@ -352,17 +352,30 @@ class _AppShellState extends State<AppShell>
 
       if (repository != null) {
         final decks = await repository.fetchDecks();
+        final visibleDecks = decks
+            .where((deck) => !deck.isInTrash)
+            .toList(growable: false);
+        final activeDecks = visibleDecks
+            .where((deck) => !deck.isArchived)
+            .toList(growable: false);
         final cardGroups = await Future.wait(
-          decks.map((deck) => repository.fetchFlashcards(deckId: deck.id)),
+          visibleDecks.map(
+            (deck) => repository.fetchFlashcards(deckId: deck.id),
+          ),
         );
         final progressGroups = await Future.wait(
-          decks.map((deck) => repository.fetchProgress(deckId: deck.id)),
+          visibleDecks.map((deck) => repository.fetchProgress(deckId: deck.id)),
         );
         final StudyStreak streak = await repository.fetchStudyStreak();
         final StudyGoal goal = await repository.fetchStudyGoal();
         final StudyInsights insights = await repository.fetchStudyInsights();
         if (!mounted) return;
 
+        final Map<String, int> cardCountByDeckId = <String, int>{
+          for (int i = 0; i < visibleDecks.length; i++)
+            visibleDecks[i].id: cardGroups[i].length,
+        };
+        final firstActiveDeck = activeDecks.isEmpty ? null : activeDecks.first;
         final totalCards = cardGroups.fold<int>(
           0,
           (sum, cards) => sum + cards.length,
@@ -399,13 +412,13 @@ class _AppShellState extends State<AppShell>
             _notesCount = notes.length;
             _recentNotes = recentNotes;
           }
-          _decksCount = decks.length;
+          _decksCount = visibleDecks.length;
           _learnedCount = learned;
           _totalCardsCount = totalCards;
-          _activeDeckTitle = decks.isEmpty ? 'No decks yet' : decks.first.title;
-          _activeDeckCardCount = cardGroups.isEmpty
+          _activeDeckTitle = firstActiveDeck?.title ?? 'No decks yet';
+          _activeDeckCardCount = firstActiveDeck == null
               ? 0
-              : cardGroups.first.length;
+              : (cardCountByDeckId[firstActiveDeck.id] ?? 0);
           _streakDays = streak.currentDays;
           _todayFocusMinutes = todayFocus;
           _weeklyFocusMinutes = streak.weeklyFocusMinutes;

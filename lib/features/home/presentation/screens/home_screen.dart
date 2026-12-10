@@ -45,12 +45,12 @@ class HomeScreen extends StatefulWidget {
     this.onOpenStudyTools,
     this.displayName,
     this.activeDeckTitle,
-    this.activeDeckCardCount = 12,
+    this.activeDeckCardCount = 0,
     this.recentNotes,
-    this.notesCount = 12,
-    this.decksCount = 4,
-    this.learnedCount = 28,
-    this.totalCardsCount = 40,
+    this.notesCount = 0,
+    this.decksCount = 0,
+    this.learnedCount = 0,
+    this.totalCardsCount = 0,
     this.streakDays = 0,
     this.todayFocusMinutes = 0,
     this.weeklyFocusMinutes = 0,
@@ -89,21 +89,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   StreamSubscription<User?>? _userChangesSubscription;
   User? _liveUser;
   late String _greeting;
-
-  static const List<HomeRecentNote> _defaultRecentNotes = <HomeRecentNote>[
-    HomeRecentNote(
-      title: 'DFA Basics',
-      subject: 'Automata',
-      editedLabel: 'Edited 2h ago',
-      warmAccent: false,
-    ),
-    HomeRecentNote(
-      title: 'Vectors',
-      subject: 'Math',
-      editedLabel: 'Edited yesterday',
-      warmAccent: true,
-    ),
-  ];
 
   @override
   void initState() {
@@ -193,9 +178,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final String greeting = _computeGreeting();
     _greeting = greeting;
     final String userName = _resolveUserName();
-    final String deckTitle = widget.activeDeckTitle ?? 'Biology 101';
+    final String deckTitle = widget.activeDeckTitle ?? 'No decks yet';
     final List<HomeRecentNote> visibleNotes =
-        widget.recentNotes ?? _defaultRecentNotes;
+        widget.recentNotes ?? const <HomeRecentNote>[];
     final int masteryPercent = widget.totalCardsCount > 0
         ? ((widget.learnedCount / widget.totalCardsCount) * 100).round().clamp(
             0,

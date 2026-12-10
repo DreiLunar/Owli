@@ -10,6 +10,8 @@ import 'package:owli/features/flashcards/presentation/screens/deck_details_scree
 import 'package:owli/features/flashcards/presentation/screens/create_flashcard_screen.dart';
 import 'package:owli/features/flashcards/presentation/screens/study_session_screen.dart';
 
+import 'test_study_fixtures.dart';
+
 class ControlledDetailsRepository extends MockStudyRepository {
   ControlledDetailsRepository({required super.store});
 
@@ -61,7 +63,7 @@ void main() {
   late ControlledDetailsRepository repository;
 
   setUp(() {
-    store = MockStudyStore();
+    store = createTestStudyStore();
     repository = ControlledDetailsRepository(store: store);
   });
 
@@ -191,40 +193,41 @@ void main() {
     expect(find.text('3 cards'), findsWidgets);
   });
 
-  testWidgets('Save & Add Another saves card, clears inputs, and reloads on close', (
-    tester,
-  ) async {
-    await pumpDetails(tester);
+  testWidgets(
+    'Save & Add Another saves card, clears inputs, and reloads on close',
+    (tester) async {
+      await pumpDetails(tester);
 
-    await tapVisible(
-      tester,
-      find.byKey(const ValueKey('add_flashcard_button')),
-    );
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey('add_flashcard_button')),
+      );
 
-    final fields = find.byType(TextFormField);
-    await tester.enterText(fields.at(0), 'First extra Q');
-    await tester.enterText(fields.at(1), 'First extra A');
+      final fields = find.byType(TextFormField);
+      await tester.enterText(fields.at(0), 'First extra Q');
+      await tester.enterText(fields.at(1), 'First extra A');
 
-    await tapVisible(
-      tester,
-      find.byKey(const ValueKey('save_and_add_another_button')),
-    );
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey('save_and_add_another_button')),
+      );
 
-    expect(find.byType(CreateFlashcardScreen), findsOneWidget);
-    expect(store.cardCountForDeck('deck_001'), 3);
-    expect(
-      tester.widget<TextFormField>(fields.at(0)).controller!.text,
-      isEmpty,
-    );
+      expect(find.byType(CreateFlashcardScreen), findsOneWidget);
+      expect(store.cardCountForDeck('deck_001'), 3);
+      expect(
+        tester.widget<TextFormField>(fields.at(0)).controller!.text,
+        isEmpty,
+      );
 
-    await tapVisible(
-      tester,
-      find.byKey(const ValueKey('close_flashcard_modal_button')),
-    );
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey('close_flashcard_modal_button')),
+      );
 
-    expect(find.byType(CreateFlashcardScreen), findsNothing);
-    expect(find.text('3 cards'), findsWidgets);
-  });
+      expect(find.byType(CreateFlashcardScreen), findsNothing);
+      expect(find.text('3 cards'), findsWidgets);
+    },
+  );
 
   testWidgets('Empty deck cannot start a study session', (tester) async {
     final empty = store.createDeck(title: 'Empty Deck');

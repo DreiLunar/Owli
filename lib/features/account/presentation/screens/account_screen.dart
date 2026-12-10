@@ -25,9 +25,9 @@ class AccountScreen extends StatefulWidget {
     this.email,
     this.onSignOut,
     this.onSignOutAsync,
-    this.notesCount = 12,
-    this.decksCount = 4,
-    this.learnedCount = 28,
+    this.notesCount = 0,
+    this.decksCount = 0,
+    this.learnedCount = 0,
     this.showBackground = true,
   });
 

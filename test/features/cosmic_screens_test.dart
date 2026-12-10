@@ -129,6 +129,12 @@ void main() {
             theme: AppTheme.light,
             home: HomeScreen(
               displayName: 'Alex',
+              activeDeckTitle: 'Biology 101',
+              activeDeckCardCount: 12,
+              notesCount: 12,
+              decksCount: 4,
+              learnedCount: 28,
+              totalCardsCount: 40,
               clock: () => currentTime,
               onResumeStudy: () => resumed = true,
               onViewAllNotes: () => viewedNotes = true,
@@ -171,6 +177,33 @@ void main() {
         );
         await tester.pump();
         expect(viewedNotes, isTrue);
+      },
+    );
+
+    testWidgets(
+      'renders empty state cleanly with 0 decks, 0 cards, and no sample notes',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: const HomeScreen(displayName: 'Alex'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('No decks yet'), findsOneWidget);
+        expect(find.text('0 cards'), findsOneWidget);
+        expect(find.text('0%'), findsOneWidget);
+        expect(find.text('0 / 0 Cards mastered'), findsOneWidget);
+        expect(
+          find.text('No notes yet. Tap View All to write your first note.'),
+          findsOneWidget,
+        );
+        expect(find.text('Biology 101'), findsNothing);
+        expect(find.text('DFA Basics'), findsNothing);
       },
     );
   });

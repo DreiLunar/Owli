@@ -8,12 +8,14 @@ import 'package:owli/features/flashcards/domain/models/study_progress.dart';
 import 'package:owli/features/flashcards/domain/services/study_session_controller.dart';
 import 'package:owli/features/flashcards/presentation/screens/study_session_screen.dart';
 
+import 'test_study_fixtures.dart';
+
 void main() {
   late MockStudyStore store;
   late StudySessionController session;
 
   setUp(() {
-    store = MockStudyStore();
+    store = createTestStudyStore();
 
     session = StudySessionController(
       deckId: 'deck_001',

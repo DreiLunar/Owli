@@ -11,12 +11,14 @@ import 'package:owli/features/flashcards/presentation/screens/create_flashcard_s
 import 'package:owli/features/flashcards/presentation/screens/deck_details_screen.dart';
 import 'package:owli/features/flashcards/presentation/screens/study_session_screen.dart';
 
+import 'test_study_fixtures.dart';
+
 void main() {
   late MockStudyStore store;
   late StudySessionController session;
 
   setUp(() {
-    store = MockStudyStore();
+    store = createTestStudyStore();
 
     session = StudySessionController(
       deckId: 'deck_001',
@@ -818,10 +820,7 @@ void main() {
         final BoxDecoration rightAura =
             tester.widget<AnimatedContainer>(dragAuraFinder).decoration!
                 as BoxDecoration;
-        expect(
-          rightAura.color,
-          AppColors.positiveMint.withValues(alpha: 0.24),
-        );
+        expect(rightAura.color, AppColors.positiveMint.withValues(alpha: 0.24));
         await rightDrag.up();
         await tester.pumpAndSettle();
 
@@ -841,10 +840,7 @@ void main() {
         final BoxDecoration leftAura =
             tester.widget<AnimatedContainer>(dragAuraFinder).decoration!
                 as BoxDecoration;
-        expect(
-          leftAura.color,
-          const Color(0xFFF59E0B).withValues(alpha: 0.24),
-        );
+        expect(leftAura.color, const Color(0xFFF59E0B).withValues(alpha: 0.24));
         await leftDrag.up();
         await tester.pumpAndSettle();
 

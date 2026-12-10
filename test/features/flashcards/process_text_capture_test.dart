@@ -1,4 +1,4 @@
-﻿import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:owli/core/navigation/app_shell.dart';
 import 'package:owli/core/theme/app_theme.dart';
@@ -13,6 +13,8 @@ import 'package:owli/features/flashcards/presentation/screens/ai_study_screen.da
 import 'package:owli/features/flashcards/presentation/screens/review_generated_cards_screen.dart';
 import 'package:owli/features/flashcards/presentation/widgets/process_text_flashcard_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'test_study_fixtures.dart';
 
 void main() {
   setUp(() {
@@ -81,7 +83,7 @@ void main() {
     testWidgets(
       'swapping Front/Back and saving a single card persists to the selected deck',
       (WidgetTester tester) async {
-        final MockStudyRepository repository = MockStudyRepository();
+        final MockStudyRepository repository = createTestStudyRepository();
         final List<Deck> initialDecks = await repository.fetchDecks();
         final Deck targetDeck = initialDecks.first;
         final int beforeCount = (await repository.fetchFlashcards(
@@ -99,7 +101,9 @@ void main() {
         await tester.pumpAndSettle();
 
         // Tap 1-tap swap so the captured term moves from Back to Front.
-        await tester.tap(find.byKey(const ValueKey('process_text_swap_button')));
+        await tester.tap(
+          find.byKey(const ValueKey('process_text_swap_button')),
+        );
         await tester.pumpAndSettle();
 
         final TextField frontAfterSwap = tester.widget<TextField>(

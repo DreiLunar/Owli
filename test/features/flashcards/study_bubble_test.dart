@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +15,8 @@ import 'package:owli/features/flashcards/presentation/screens/study_bubble_scree
 import 'package:owli/features/flashcards/presentation/screens/study_tools_screen.dart';
 import 'package:owli/features/flashcards/presentation/widgets/watched_app_brand_icon.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'test_study_fixtures.dart';
 
 void main() {
   setUp(() {
@@ -207,8 +209,9 @@ void main() {
         await tester.tap(threshold20);
         await tester.pumpAndSettle();
 
-        final DoomscrollShieldConfig persisted =
-            await StudyBubbleService.instance.loadShieldConfig();
+        final DoomscrollShieldConfig persisted = await StudyBubbleService
+            .instance
+            .loadShieldConfig();
         expect(persisted.enabled, isTrue);
         expect(persisted.thresholdMinutes, 20);
         expect(persisted.watchedPackages, contains('com.reddit.frontpage'));
@@ -258,7 +261,7 @@ void main() {
     testWidgets(
       'flushPendingRatings saves queued overlay card ratings back into StudyRepository',
       (WidgetTester tester) async {
-        final MockStudyRepository repository = MockStudyRepository();
+        final MockStudyRepository repository = createTestStudyRepository();
         final List<Deck> decks = await repository.fetchDecks();
         final Deck deck = decks.first;
         final List<Flashcard> cards = await repository.fetchFlashcards(
@@ -483,7 +486,7 @@ void main() {
     testWidgets(
       'syncHomeWidget sends due cardsJson and streakDays over study_bubble channel',
       (WidgetTester tester) async {
-        final MockStudyRepository repository = MockStudyRepository();
+        final MockStudyRepository repository = createTestStudyRepository();
         const MethodChannel channel = MethodChannel(
           StudyBubbleService.channelName,
         );
@@ -563,20 +566,98 @@ void main() {
               .setMockMethodCallHandler(channel, null);
         });
 
-        final StudyBubblePermissions before =
-            await StudyBubbleService.instance.checkPermissions();
+        final StudyBubblePermissions before = await StudyBubbleService.instance
+            .checkPermissions();
         expect(before.overlayGranted, isTrue);
         expect(before.usageAccessGranted, isFalse);
         expect(before.notificationsGranted, isFalse);
 
-        final bool granted =
-            await StudyBubbleService.instance.requestNotificationPermission();
+        final bool granted = await StudyBubbleService.instance
+            .requestNotificationPermission();
         expect(granted, isTrue);
         expect(requestCalls, 1);
 
-        final StudyBubblePermissions after =
-            await StudyBubbleService.instance.checkPermissions();
+        final StudyBubblePermissions after = await StudyBubbleService.instance
+            .checkPermissions();
         expect(after.notificationsGranted, isTrue);
+      },
+    );
+
+    testWidgets(
+      'syncDueCards, syncHomeWidget, and StudyBubbleScreen handle empty repositories cleanly',
+      (WidgetTester tester) async {
+        final MockStudyRepository emptyRepository = MockStudyRepository();
+        const MethodChannel channel = MethodChannel(
+          StudyBubbleService.channelName,
+        );
+        final List<Map<Object?, Object?>> widgetPayloads =
+            <Map<Object?, Object?>>[];
+
+        StudyBubbleService.instance.allowChannelInTests = true;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (MethodCall call) async {
+              if (call.method == 'syncWidgetData') {
+                widgetPayloads.add(
+                  Map<Object?, Object?>.from(
+                    call.arguments as Map<Object?, Object?>,
+                  ),
+                );
+                return true;
+              }
+              if (call.method == 'syncDueCards') {
+                return true;
+              }
+              return null;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+        });
+
+        final BubbleSyncSummary summary = await StudyBubbleService.instance
+            .syncDueCards(emptyRepository);
+        expect(summary.cardCount, 0);
+        expect(summary.deckCount, 0);
+
+        await StudyBubbleService.instance.syncHomeWidget(
+          repository: emptyRepository,
+        );
+        expect(widgetPayloads, isNotEmpty);
+        expect(
+          jsonDecode(widgetPayloads.last['cardsJson']! as String),
+          isEmpty,
+        );
+
+        await tester.binding.setSurfaceSize(const Size(430, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: StudyBubbleScreen(repository: emptyRepository),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('bubble_synced_cards_count')),
+          findsOneWidget,
+        );
+        final Finder syncButton = find.byKey(
+          const ValueKey('bubble_sync_cards_button'),
+        );
+        await tester.scrollUntilVisible(
+          syncButton,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(syncButton);
+        await tester.pumpAndSettle();
+        expect(
+          find.text('No flashcards found yet. Create a deck to sync!'),
+          findsOneWidget,
+        );
       },
     );
   });

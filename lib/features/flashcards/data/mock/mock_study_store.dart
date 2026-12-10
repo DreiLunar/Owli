@@ -4,12 +4,17 @@ import '../../domain/models/study_progress.dart';
 import '../../domain/models/study_goal.dart';
 import '../../domain/models/study_streak.dart';
 import '../../domain/services/spaced_repetition_scheduler.dart';
-import 'mock_decks.dart';
 
 class MockStudyStore {
-  final List<Deck> _decks = List<Deck>.of(mockDecks);
+  MockStudyStore({
+    List<Deck> initialDecks = const <Deck>[],
+    List<Flashcard> initialFlashcards = const <Flashcard>[],
+  }) : _decks = List<Deck>.of(initialDecks),
+       _flashcards = List<Flashcard>.of(initialFlashcards);
 
-  final List<Flashcard> _flashcards = List<Flashcard>.of(mockFlashcards);
+  final List<Deck> _decks;
+
+  final List<Flashcard> _flashcards;
 
   final Map<(String, String, String), StudyProgress> _studyProgress = {};
   final Map<(String, String), Map<String, int>> _studyDays = {};
@@ -304,35 +309,33 @@ class MockStudyStore {
         '${day.year.toString().padLeft(4, '0')}'
         '${day.month.toString().padLeft(2, '0')}'
         '${day.day.toString().padLeft(2, '0')}';
-    final Map<String, int> totals = _studyDays.putIfAbsent(
-      (userId, dayKey),
-      () => <String, int>{'cardsReviewed': 0, 'focusMinutes': 0},
-    );
+    final Map<String, int> totals = _studyDays.putIfAbsent((
+      userId,
+      dayKey,
+    ), () => <String, int>{'cardsReviewed': 0, 'focusMinutes': 0});
     totals['cardsReviewed'] = totals['cardsReviewed']! + cardsReviewed;
     totals['focusMinutes'] = totals['focusMinutes']! + focusMinutes;
   }
 
-  StudyStreak studyStreak(String userId) =>
-      StudyStreak.fromDailyActivities(
-        _studyDays.entries
-            .where((entry) => entry.key.$1 == userId)
-            .map((entry) => <String, Object?>{
-                  'dayKey': entry.key.$2,
-                  ...entry.value,
-                }),
-      );
+  StudyStreak studyStreak(String userId) => StudyStreak.fromDailyActivities(
+    _studyDays.entries
+        .where((entry) => entry.key.$1 == userId)
+        .map(
+          (entry) => <String, Object?>{'dayKey': entry.key.$2, ...entry.value},
+        ),
+  );
 
-  List<Map<String, Object?>> studyActivities(String userId) =>
-      _studyDays.entries
-          .where((entry) => entry.key.$1 == userId)
-          .map(
-            (entry) => <String, Object?>{
-              'dayKey': entry.key.$2,
-              'cardsReviewed': entry.value['cardsReviewed'] ?? 0,
-              'focusMinutes': entry.value['focusMinutes'] ?? 0,
-            },
-          )
-          .toList(growable: false);
+  List<Map<String, Object?>> studyActivities(String userId) => _studyDays
+      .entries
+      .where((entry) => entry.key.$1 == userId)
+      .map(
+        (entry) => <String, Object?>{
+          'dayKey': entry.key.$2,
+          'cardsReviewed': entry.value['cardsReviewed'] ?? 0,
+          'focusMinutes': entry.value['focusMinutes'] ?? 0,
+        },
+      )
+      .toList(growable: false);
 
   StudyGoal studyGoal(String userId) =>
       _studyGoals[userId] ?? StudyGoal.defaults;

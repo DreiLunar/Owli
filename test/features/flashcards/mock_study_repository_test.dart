@@ -5,17 +5,24 @@ import 'package:owli/features/flashcards/data/repositories/mock_study_repository
 import 'package:owli/features/flashcards/domain/models/study_progress.dart';
 import 'package:owli/features/flashcards/domain/repositories/study_repository.dart';
 
+import 'test_study_fixtures.dart';
+
 void main() {
   late MockStudyStore store;
   late StudyRepository repository;
 
   setUp(() {
-    store = MockStudyStore();
+    store = createTestStudyStore();
 
     repository = MockStudyRepository(store: store, userId: 'mock_user');
   });
 
   group('Repository Initialization', () {
+    test('Default repository starts empty with 0 decks', () async {
+      final emptyRepository = MockStudyRepository();
+      expect(await emptyRepository.fetchDecks(), isEmpty);
+    });
+
     test('Implements the StudyRepository contract', () async {
       expect(repository, isA<StudyRepository>());
       expect(repository.userId, 'mock_user');

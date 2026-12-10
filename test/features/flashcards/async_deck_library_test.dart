@@ -10,6 +10,8 @@ import 'package:owli/features/flashcards/domain/models/deck.dart';
 import 'package:owli/features/flashcards/presentation/screens/create_deck_screen.dart';
 import 'package:owli/features/flashcards/presentation/screens/deck_library_screen.dart';
 
+import 'test_study_fixtures.dart';
+
 class ControlledRepository extends MockStudyRepository {
   ControlledRepository({required super.store, super.userId});
 
@@ -65,7 +67,7 @@ void main() {
   late ControlledRepository repository;
 
   setUp(() {
-    store = MockStudyStore();
+    store = createTestStudyStore();
 
     repository = ControlledRepository(store: store);
   });

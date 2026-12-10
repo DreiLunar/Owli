@@ -3,15 +3,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:owli/features/flashcards/data/mock/mock_study_store.dart';
 import 'package:owli/features/flashcards/domain/models/study_progress.dart';
 
+import 'test_study_fixtures.dart';
+
 void main() {
   late MockStudyStore store;
 
   setUp(() {
-    store = MockStudyStore();
+    store = createTestStudyStore();
   });
 
   group('Deck CRUD', () {
-    test('Initial mock data is correct', () {
+    test('Default store starts empty with 0 decks and 0 cards', () {
+      final emptyStore = MockStudyStore();
+      expect(emptyStore.decks, isEmpty);
+      expect(emptyStore.totalCardCount, 0);
+    });
+    test('Seeded fixture data is correct', () {
       expect(store.decks.length, 3);
       expect(store.totalCardCount, 6);
     });
@@ -321,7 +328,10 @@ void main() {
 
       expect(first.lastResult, StudyResult.gotIt);
       expect(first.lastReviewedAt, reviewedAt.toUtc());
-      expect(first.nextReviewAt, reviewedAt.toUtc().add(const Duration(days: 1)));
+      expect(
+        first.nextReviewAt,
+        reviewedAt.toUtc().add(const Duration(days: 1)),
+      );
     });
 
     test('Repeated review updates existing progress', () {
