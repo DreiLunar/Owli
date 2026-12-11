@@ -59,6 +59,12 @@ Owli brings together learning, organization, and productivity tools in one appli
 | **Spaced Repetition** | Review flashcards using a schedule designed to support long-term retention. |
 | **Search and Filters** | Find and organize notes, decks, and study materials. |
 
+### 👥 Study Groups
+
+| Feature | Description |
+|:---|:---|
+| **Study Groups** | Create or join study groups to connect with other learners, organize group study activities, and support collaborative learning. |
+
 ### 📝 Notes and File Management
 
 | Feature | Description |
@@ -84,6 +90,12 @@ Owli brings together learning, organization, and productivity tools in one appli
 | **Study Goals** | Set learning goals and monitor progress. |
 | **Calendar View** | View and organize study activities through a calendar. |
 | **Achievements and Streaks** | Track study consistency and celebrate learning milestones. |
+
+### 📊 Progress and Insights
+
+| Feature | Description |
+|:---|:---|
+| **Progress Insights** | View study progress and learning statistics to monitor performance, track improvements, and identify study habits. |
 
 ### 🔐 Account and Accessibility
 
