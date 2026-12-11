@@ -1,4 +1,4 @@
-﻿import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_spacing.dart';
@@ -13,11 +13,7 @@ import '../widgets/watched_app_brand_icon.dart';
 /// Doomscroll Shield (`Focus`, `Break`, `Idle`) with crisp vector
 /// [WatchedAppBrandIcon] app filter chips.
 class StudyBubbleScreen extends StatefulWidget {
-  const StudyBubbleScreen({
-    super.key,
-    required this.repository,
-    this.service,
-  });
+  const StudyBubbleScreen({super.key, required this.repository, this.service});
 
   final StudyRepository repository;
   final StudyBubbleService? service;
@@ -88,6 +84,11 @@ class _StudyBubbleScreenState extends State<StudyBubbleScreen>
 
   Future<void> _refreshPermissionsAndStatus() async {
     final StudyBubblePermissions perms = await _service.checkPermissions();
+    if (_service.isAndroidSupported &&
+        _shieldConfig.enabled &&
+        perms.overlayGranted) {
+      await _service.saveShieldConfig(_shieldConfig);
+    }
     final bool running = await _service.isBubbleRunning();
     if (!mounted) return;
     setState(() {
@@ -236,6 +237,70 @@ class _StudyBubbleScreenState extends State<StudyBubbleScreen>
     await _service.saveShieldConfig(next);
   }
 
+  Future<void> _toggleShieldEnabled(bool value) async {
+    final DoomscrollShieldConfig next = _shieldConfig.copyWith(enabled: value);
+    setState(() => _shieldConfig = next);
+
+    if (!_service.isAndroidSupported) {
+      await _service.saveShieldConfig(next);
+      return;
+    }
+
+    if (!value) {
+      await _service.saveShieldConfig(next);
+      final bool running = await _service.isBubbleRunning();
+      if (!mounted) return;
+      setState(() => _bubbleRunning = running);
+      showCosmicSnackBar(context, 'Doomscroll Shield paused.');
+      return;
+    }
+
+    final StudyBubblePermissions perms = await _service.checkPermissions();
+    if (!mounted) return;
+    setState(() => _permissions = perms);
+
+    if (!perms.overlayGranted) {
+      await _service.saveShieldConfig(next);
+      if (!mounted) return;
+      showCosmicSnackBar(
+        context,
+        'Grant "Display over other apps" so Doomscroll Shield can show pop-ups.',
+        isError: true,
+      );
+      await _service.requestOverlayPermission();
+      return;
+    }
+
+    final BubbleSyncSummary summary = await _service.syncDueCards(
+      widget.repository,
+    );
+    final bool armed = await _service.saveShieldConfig(next);
+    final bool running = await _service.isBubbleRunning();
+    if (!mounted) return;
+    setState(() {
+      _syncedCardCount = summary.cardCount;
+      _bubbleRunning = running;
+    });
+
+    if (!perms.usageAccessGranted) {
+      showCosmicSnackBar(
+        context,
+        'Grant "Usage access" so Owli can detect distraction apps.',
+        isError: true,
+      );
+      await _service.requestUsageAccessPermission();
+      return;
+    }
+
+    showCosmicSnackBar(
+      context,
+      armed
+          ? 'Doomscroll Shield active — watching ${next.watchedPackages.length} app${next.watchedPackages.length == 1 ? '' : 's'} (${next.thresholdMinutes}m).'
+          : 'Could not start Doomscroll Shield monitoring.',
+      isError: !armed,
+    );
+  }
+
   Future<void> _toggleWatchedPackage(String packageName, bool selected) async {
     final List<String> updated = List<String>.from(
       _shieldConfig.watchedPackages,
@@ -247,18 +312,17 @@ class _StudyBubbleScreenState extends State<StudyBubbleScreen>
     } else {
       updated.remove(packageName);
     }
-    await _updateShieldConfig(
-      _shieldConfig.copyWith(watchedPackages: updated),
-    );
+    await _updateShieldConfig(_shieldConfig.copyWith(watchedPackages: updated));
   }
 
   Future<void> _previewShieldNudge() async {
     final bool triggered = await _service.triggerTestNudge(
       repository: widget.repository,
     );
+    final bool running = await _service.isBubbleRunning();
     if (!mounted) return;
     if (triggered) {
-      setState(() => _bubbleRunning = true);
+      setState(() => _bubbleRunning = running);
       showCosmicSnackBar(
         context,
         'Doomscroll Shield nudge launched on screen!',
@@ -327,331 +391,305 @@ class _StudyBubbleScreenState extends State<StudyBubbleScreen>
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
                   children: <Widget>[
                     // Card 1: Permissions Checklist
-                          CosmicEntrance(
-                            index: 0,
-                            child: _sectionCard(
-                              title: 'Permissions checklist',
-                              icon: Icons.verified_user_rounded,
-                              tone: CosmicBadgeTone.violet,
-                              child: Column(
-                                children: <Widget>[
-                                  _permissionRow(
-                                    title: 'Display over other apps',
-                                    subtitle:
-                                        'Lets Owli float above your study & social apps',
-                                    granted: _permissions.overlayGranted,
-                                    ungrantedLabel: 'Required',
-                                    buttonKey: const ValueKey(
-                                      'bubble_grant_overlay_button',
-                                    ),
-                                    onGrant: _grantOverlayPermission,
-                                  ),
-                                  const Divider(
-                                    height: 22,
-                                    color: AppColors.lavenderBorder,
-                                  ),
-                                  _permissionRow(
-                                    title: 'Usage access',
-                                    subtitle:
-                                        'Detects long scrolling sessions for Doomscroll Shield',
-                                    granted: _permissions.usageAccessGranted,
-                                    ungrantedLabel: 'For Shield',
-                                    buttonKey: const ValueKey(
-                                      'bubble_grant_usage_button',
-                                    ),
-                                    onGrant: _grantUsageAccessPermission,
-                                  ),
-                                  const Divider(
-                                    height: 22,
-                                    color: AppColors.lavenderBorder,
-                                  ),
-                                  _permissionRow(
-                                    title: 'Notifications',
-                                    subtitle:
-                                        'Shows live Pomodoro countdown & controls on lock screen',
-                                    granted: _permissions.notificationsGranted,
-                                    ungrantedLabel: 'For Timer',
-                                    buttonKey: const ValueKey(
-                                      'bubble_grant_notifications_button',
-                                    ),
-                                    onGrant: _grantNotificationPermission,
-                                  ),
-                                ],
+                    CosmicEntrance(
+                      index: 0,
+                      child: _sectionCard(
+                        title: 'Permissions checklist',
+                        icon: Icons.verified_user_rounded,
+                        tone: CosmicBadgeTone.violet,
+                        child: Column(
+                          children: <Widget>[
+                            _permissionRow(
+                              title: 'Display over other apps',
+                              subtitle: 'Lets Owli float above your study & social apps',
+                              granted: _permissions.overlayGranted,
+                              ungrantedLabel: 'Required',
+                              buttonKey: const ValueKey(
+                                'bubble_grant_overlay_button',
                               ),
+                              onGrant: _grantOverlayPermission,
                             ),
-                          ),
-                          const SizedBox(height: 16),
-                          // Card 2: Floating Study Bubble
-                          CosmicEntrance(
-                            index: 1,
-                            child: _sectionCard(
-                              title: 'Floating Study Bubble',
-                              icon: Icons.bubble_chart_rounded,
-                              tone: CosmicBadgeTone.aqua,
-                              showBackPlate: true,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: <Widget>[
-                                  SwitchListTile(
-                                    key: const ValueKey('bubble_active_switch'),
-                                    contentPadding: EdgeInsets.zero,
-                                    activeThumbColor: AppColors.cosmicViolet,
-                                    title: Text(
-                                      _bubbleRunning
-                                          ? 'Bubble is floating'
-                                          : 'Start floating bubble',
-                                      style: AppTypography.cardTitle(),
-                                    ),
-                                    subtitle: Text(
-                                      _bubbleRunning
-                                          ? 'Tap the floating Owli icon anytime to quiz.'
-                                          : 'Drag to either screen edge and tap for quick cards.',
-                                      style: AppTypography.bodyMuted(),
-                                    ),
-                                    value: _bubbleRunning,
-                                    onChanged: _togglingBubble
-                                        ? null
-                                        : _toggleBubble,
-                                  ),
-                                  const SizedBox(height: 10),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 10,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.softLavender,
-                                      borderRadius: BorderRadius.circular(16),
-                                      border: Border.all(
-                                        color: AppColors.lavenderBorder,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      children: <Widget>[
-                                        const Icon(
-                                          Icons.style_rounded,
-                                          size: 18,
-                                          color: AppColors.primaryPurple,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            '$_syncedCardCount due card${_syncedCardCount == 1 ? '' : 's'} synced',
-                                            key: const ValueKey(
-                                              'bubble_synced_cards_count',
-                                            ),
-                                            style: AppTypography.body()
-                                                .copyWith(
-                                                  fontWeight: FontWeight.w700,
-                                                ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  OutlinedButton.icon(
-                                    key: const ValueKey(
-                                      'bubble_sync_cards_button',
-                                    ),
-                                    onPressed: _syncing ? null : _syncDueCards,
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: AppColors.cosmicViolet,
-                                      backgroundColor: AppColors.softLavender,
-                                      side: const BorderSide(
-                                        color: AppColors.lavenderBorder,
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 12,
-                                      ),
-                                      shape: const StadiumBorder(),
-                                    ),
-                                    icon: _syncing
-                                        ? const SizedBox(
-                                            width: 16,
-                                            height: 16,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                              color: AppColors.cosmicViolet,
-                                            ),
-                                          )
-                                        : const Icon(Icons.sync_rounded),
-                                    label: Text(
-                                      _syncing
-                                          ? 'Syncing...'
-                                          : 'Sync Due Cards',
-                                    ),
-                                  ),
-                                ],
+                            const Divider(
+                              height: 22,
+                              color: AppColors.lavenderBorder,
+                            ),
+                            _permissionRow(
+                              title: 'Usage access',
+                              subtitle: 'Detects long scrolling sessions for Doomscroll Shield',
+                              granted: _permissions.usageAccessGranted,
+                              ungrantedLabel: 'For Shield',
+                              buttonKey: const ValueKey(
+                                'bubble_grant_usage_button',
                               ),
+                              onGrant: _grantUsageAccessPermission,
                             ),
-                          ),
-                          const SizedBox(height: 16),
-                          // Card 3: Doomscroll Shield
-                          CosmicEntrance(
-                            index: 2,
-                            child: _sectionCard(
-                              title: 'Doomscroll Shield',
-                              icon: Icons.shield_rounded,
-                              tone: CosmicBadgeTone.amber,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: <Widget>[
-                                  SwitchListTile(
-                                    key: const ValueKey(
-                                      'shield_enabled_switch',
-                                    ),
-                                    contentPadding: EdgeInsets.zero,
-                                    activeThumbColor: AppColors.cosmicViolet,
-                                    title: Text(
-                                      'Enable Doomscroll Shield',
-                                      style: AppTypography.cardTitle(),
-                                    ),
-                                    subtitle: Text(
-                                      'Gently pop open 3 quick flashcards after long scrolling.',
-                                      style: AppTypography.bodyMuted(),
-                                    ),
-                                    value: _shieldConfig.enabled,
-                                    onChanged: (bool value) =>
-                                        _updateShieldConfig(
-                                          _shieldConfig.copyWith(
-                                            enabled: value,
-                                          ),
-                                        ),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    'Watched apps',
-                                    style: AppTypography.label(
-                                      color: AppColors.deepPlum,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    children: DoomscrollShieldConfig.defaultApps
-                                        .map((DistractingAppOption app) {
-                                          final bool selected = _shieldConfig
-                                              .watchedPackages
-                                              .contains(app.packageName);
-                                          return FilterChip(
-                                            key: ValueKey(
-                                              'shield_app_${app.packageName}',
-                                            ),
-                                            showCheckmark: false,
-                                            avatar: WatchedAppBrandIcon(
-                                              packageName: app.packageName,
-                                              selected: selected,
-                                              size: 18,
-                                              color: selected
-                                                  ? Colors.white
-                                                  : AppColors.deepPlum,
-                                              fallbackIcon: app.icon,
-                                            ),
-                                            label: Text(app.label),
-                                            selected: selected,
-                                            selectedColor:
-                                                AppColors.cosmicViolet,
-                                            checkmarkColor: Colors.white,
-                                            backgroundColor:
-                                                AppColors.softLavender,
-                                            side: BorderSide(
-                                              color: selected
-                                                  ? AppColors.cosmicViolet
-                                                  : AppColors.lavenderBorder,
-                                            ),
-                                            labelStyle: AppTypography.caption(
-                                              color: selected
-                                                  ? Colors.white
-                                                  : AppColors.deepPlum,
-                                            ).copyWith(
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                            onSelected: (bool next) =>
-                                                _toggleWatchedPackage(
-                                                  app.packageName,
-                                                  next,
-                                                ),
-                                          );
-                                        })
-                                        .toList(growable: false),
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    'Nudge after scrolling',
-                                    style: AppTypography.label(
-                                      color: AppColors.deepPlum,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    children: DoomscrollShieldConfig
-                                        .thresholdPresets
-                                        .map((int minutes) {
-                                          final bool selected =
-                                              _shieldConfig.thresholdMinutes ==
-                                              minutes;
-                                          return ChoiceChip(
-                                            key: ValueKey(
-                                              'shield_threshold_$minutes',
-                                            ),
-                                            label: Text('${minutes}m'),
-                                            selected: selected,
-                                            selectedColor: AppColors.warmGold,
-                                            checkmarkColor: Colors.white,
-                                            backgroundColor:
-                                                AppColors.softLavender,
-                                            side: BorderSide(
-                                              color: selected
-                                                  ? AppColors.warmGold
-                                                  : AppColors.lavenderBorder,
-                                            ),
-                                            labelStyle: AppTypography.caption(
-                                              color: selected
-                                                  ? Colors.white
-                                                  : AppColors.deepPlum,
-                                            ).copyWith(
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                            onSelected: (_) =>
-                                                _updateShieldConfig(
-                                                  _shieldConfig.copyWith(
-                                                    thresholdMinutes: minutes,
-                                                  ),
-                                                ),
-                                          );
-                                        })
-                                        .toList(growable: false),
-                                  ),
-                                  const SizedBox(height: 16),
-                                  FilledButton.icon(
-                                    key: const ValueKey(
-                                      'shield_preview_nudge_button',
-                                    ),
-                                    onPressed: _previewShieldNudge,
-                                    style: FilledButton.styleFrom(
-                                      backgroundColor: AppColors.primaryPurple,
-                                      foregroundColor: Colors.white,
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 13,
-                                      ),
-                                      shape: const StadiumBorder(),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.auto_awesome_rounded,
-                                      size: 18,
-                                    ),
-                                    label: const Text('Preview Shield Nudge'),
-                                  ),
-                                ],
+                            const Divider(
+                              height: 22,
+                              color: AppColors.lavenderBorder,
+                            ),
+                            _permissionRow(
+                              title: 'Notifications',
+                              subtitle: 'Shows live Pomodoro countdown & controls on lock screen',
+                              granted: _permissions.notificationsGranted,
+                              ungrantedLabel: 'For Timer',
+                              buttonKey: const ValueKey(
+                                'bubble_grant_notifications_button',
                               ),
+                              onGrant: _grantNotificationPermission,
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
+                    ),
+                    const SizedBox(height: 16),
+                    // Card 2: Floating Study Bubble
+                    CosmicEntrance(
+                      index: 1,
+                      child: _sectionCard(
+                        title: 'Floating Study Bubble',
+                        icon: Icons.bubble_chart_rounded,
+                        tone: CosmicBadgeTone.aqua,
+                        showBackPlate: true,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            SwitchListTile(
+                              key: const ValueKey('bubble_active_switch'),
+                              contentPadding: EdgeInsets.zero,
+                              activeThumbColor: AppColors.cosmicViolet,
+                              title: Text(
+                                _bubbleRunning
+                                    ? 'Bubble is floating'
+                                    : 'Start floating bubble',
+                                style: AppTypography.cardTitle(),
+                              ),
+                              subtitle: Text(
+                                _bubbleRunning
+                                    ? 'Tap the floating Owli icon anytime to quiz.'
+                                    : 'Drag to either screen edge and tap for quick cards.',
+                                style: AppTypography.bodyMuted(),
+                              ),
+                              value: _bubbleRunning,
+                              onChanged: _togglingBubble ? null : _toggleBubble,
+                            ),
+                            const SizedBox(height: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.softLavender,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: AppColors.lavenderBorder,
+                                ),
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  const Icon(
+                                    Icons.style_rounded,
+                                    size: 18,
+                                    color: AppColors.primaryPurple,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '$_syncedCardCount due card${_syncedCardCount == 1 ? '' : 's'} synced',
+                                      key: const ValueKey(
+                                        'bubble_synced_cards_count',
+                                      ),
+                                      style: AppTypography.body().copyWith(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            OutlinedButton.icon(
+                              key: const ValueKey('bubble_sync_cards_button'),
+                              onPressed: _syncing ? null : _syncDueCards,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.cosmicViolet,
+                                backgroundColor: AppColors.softLavender,
+                                side: const BorderSide(
+                                  color: AppColors.lavenderBorder,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 12,
+                                ),
+                                shape: const StadiumBorder(),
+                              ),
+                              icon: _syncing
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: AppColors.cosmicViolet,
+                                      ),
+                                    )
+                                  : const Icon(Icons.sync_rounded),
+                              label: Text(
+                                _syncing ? 'Syncing...' : 'Sync Due Cards',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    // Card 3: Doomscroll Shield
+                    CosmicEntrance(
+                      index: 2,
+                      child: _sectionCard(
+                        title: 'Doomscroll Shield',
+                        icon: Icons.shield_rounded,
+                        tone: CosmicBadgeTone.amber,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            SwitchListTile(
+                              key: const ValueKey('shield_enabled_switch'),
+                              contentPadding: EdgeInsets.zero,
+                              activeThumbColor: AppColors.cosmicViolet,
+                              title: Text(
+                                'Enable Doomscroll Shield',
+                                style: AppTypography.cardTitle(),
+                              ),
+                              subtitle: Text(
+                                'Gently pop open 3 quick flashcards after long scrolling.',
+                                style: AppTypography.bodyMuted(),
+                              ),
+                              value: _shieldConfig.enabled,
+                              onChanged: _toggleShieldEnabled,
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              'Watched apps',
+                              style: AppTypography.label(
+                                color: AppColors.deepPlum,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: DoomscrollShieldConfig.defaultApps
+                                  .map((DistractingAppOption app) {
+                                    final bool selected = _shieldConfig
+                                        .watchedPackages
+                                        .contains(app.packageName);
+                                    return FilterChip(
+                                      key: ValueKey(
+                                        'shield_app_${app.packageName}',
+                                      ),
+                                      showCheckmark: false,
+                                      avatar: WatchedAppBrandIcon(
+                                        packageName: app.packageName,
+                                        selected: selected,
+                                        size: 18,
+                                        color: selected
+                                            ? Colors.white
+                                            : AppColors.deepPlum,
+                                        fallbackIcon: app.icon,
+                                      ),
+                                      label: Text(app.label),
+                                      selected: selected,
+                                      selectedColor: AppColors.cosmicViolet,
+                                      checkmarkColor: Colors.white,
+                                      backgroundColor: AppColors.softLavender,
+                                      side: BorderSide(
+                                        color: selected
+                                            ? AppColors.cosmicViolet
+                                            : AppColors.lavenderBorder,
+                                      ),
+                                      labelStyle: AppTypography.caption(
+                                        color: selected
+                                            ? Colors.white
+                                            : AppColors.deepPlum,
+                                      ).copyWith(fontWeight: FontWeight.w700),
+                                      onSelected: (bool next) =>
+                                          _toggleWatchedPackage(
+                                            app.packageName,
+                                            next,
+                                          ),
+                                    );
+                                  })
+                                  .toList(growable: false),
+                            ),
+                            const SizedBox(height: 16),
+                            Text(
+                              'Nudge after scrolling',
+                              style: AppTypography.label(
+                                color: AppColors.deepPlum,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: DoomscrollShieldConfig.thresholdPresets
+                                  .map((int minutes) {
+                                    final bool selected =
+                                        _shieldConfig.thresholdMinutes ==
+                                        minutes;
+                                    return ChoiceChip(
+                                      key: ValueKey(
+                                        'shield_threshold_$minutes',
+                                      ),
+                                      label: Text('${minutes}m'),
+                                      selected: selected,
+                                      selectedColor: AppColors.warmGold,
+                                      checkmarkColor: Colors.white,
+                                      backgroundColor: AppColors.softLavender,
+                                      side: BorderSide(
+                                        color: selected
+                                            ? AppColors.warmGold
+                                            : AppColors.lavenderBorder,
+                                      ),
+                                      labelStyle: AppTypography.caption(
+                                        color: selected
+                                            ? Colors.white
+                                            : AppColors.deepPlum,
+                                      ).copyWith(fontWeight: FontWeight.w700),
+                                      onSelected: (_) => _updateShieldConfig(
+                                        _shieldConfig.copyWith(
+                                          thresholdMinutes: minutes,
+                                        ),
+                                      ),
+                                    );
+                                  })
+                                  .toList(growable: false),
+                            ),
+                            const SizedBox(height: 16),
+                            FilledButton.icon(
+                              key: const ValueKey(
+                                'shield_preview_nudge_button',
+                              ),
+                              onPressed: _previewShieldNudge,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: AppColors.primaryPurple,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 13,
+                                ),
+                                shape: const StadiumBorder(),
+                              ),
+                              icon: const Icon(
+                                Icons.auto_awesome_rounded,
+                                size: 18,
+                              ),
+                              label: const Text('Preview Shield Nudge'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
@@ -701,10 +739,8 @@ class _StudyBubbleScreenState extends State<StudyBubbleScreen>
                     ),
                     child: Text(
                       granted ? 'Granted' : ungrantedLabel,
-                      style: AppTypography.caption(color: pillFg).copyWith(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 11,
-                      ),
+                      style: AppTypography.caption(color: pillFg)
+                          .copyWith(fontWeight: FontWeight.w800, fontSize: 11),
                     ),
                   ),
                 ],
@@ -765,9 +801,7 @@ class _StudyBubbleScreenState extends State<StudyBubbleScreen>
                 borderRadius: BorderRadius.circular(14),
               ),
               const SizedBox(width: 12),
-              Expanded(
-                child: Text(title, style: AppTypography.sectionTitle()),
-              ),
+              Expanded(child: Text(title, style: AppTypography.sectionTitle())),
             ],
           ),
           const SizedBox(height: 16),

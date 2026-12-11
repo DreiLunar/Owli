@@ -140,6 +140,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        expect(find.text('1m'), findsOneWidget);
         expect(find.text('5m'), findsOneWidget);
         expect(find.text('15m'), findsOneWidget);
         expect(find.text('20m'), findsOneWidget);
@@ -658,6 +659,77 @@ void main() {
           find.text('No flashcards found yet. Create a deck to sync!'),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'restoreShieldIfEnabled forwards updateShieldConfig only when shield is enabled and overlay is granted',
+      (WidgetTester tester) async {
+        final MockStudyRepository repository = createTestStudyRepository();
+        const MethodChannel channel = MethodChannel(
+          StudyBubbleService.channelName,
+        );
+        bool overlayGranted = false;
+        final List<Map<Object?, Object?>> shieldUpdates =
+            <Map<Object?, Object?>>[];
+
+        StudyBubbleService.instance.allowChannelInTests = true;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (MethodCall call) async {
+              if (call.method == 'checkPermissions') {
+                return <String, Object>{
+                  'overlayGranted': overlayGranted,
+                  'usageAccessGranted': true,
+                  'notificationsGranted': true,
+                };
+              }
+              if (call.method == 'syncDueCards' ||
+                  call.method == 'syncWidgetData') {
+                return true;
+              }
+              if (call.method == 'updateShieldConfig') {
+                shieldUpdates.add(
+                  Map<Object?, Object?>.from(
+                    call.arguments as Map<Object?, Object?>,
+                  ),
+                );
+                return overlayGranted;
+              }
+              return null;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+        });
+
+        await StudyBubbleService.instance.saveShieldConfig(
+          DoomscrollShieldConfig.defaults.copyWith(
+            enabled: true,
+            thresholdMinutes: 1,
+          ),
+        );
+        shieldUpdates.clear();
+
+        // Missing overlay permission: should not restore/start yet.
+        expect(
+          await StudyBubbleService.instance.restoreShieldIfEnabled(
+            repository: repository,
+          ),
+          isFalse,
+        );
+        expect(shieldUpdates, isEmpty);
+
+        // Once overlay permission is granted: syncs and forwards shield config.
+        overlayGranted = true;
+        expect(
+          await StudyBubbleService.instance.restoreShieldIfEnabled(
+            repository: repository,
+          ),
+          isTrue,
+        );
+        expect(shieldUpdates, hasLength(1));
+        expect(shieldUpdates.first['enabled'], isTrue);
+        expect(shieldUpdates.first['thresholdMinutes'], 1);
       },
     );
   });

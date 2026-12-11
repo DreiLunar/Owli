@@ -141,6 +141,7 @@ class _AppShellState extends State<AppShell>
       _checkInitialProcessText();
       _flushOverlayRatings();
       _reconcileOverlayPomodoro();
+      _restoreDoomscrollShield();
     });
   }
 
@@ -186,6 +187,16 @@ class _AppShellState extends State<AppShell>
       await StudyBubbleService.instance.reconcilePomodoroFromNative();
     } catch (_) {
       // Non-fatal; timer keeps its local state if native sync is unavailable.
+    }
+  }
+
+  Future<void> _restoreDoomscrollShield() async {
+    try {
+      await StudyBubbleService.instance.restoreShieldIfEnabled(
+        repository: _resolveStudyRepository(),
+      );
+    } catch (_) {
+      // Non-fatal; shield stays configurable from StudyBubbleScreen.
     }
   }
 

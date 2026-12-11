@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -52,7 +52,7 @@ class DoomscrollShieldConfig {
   final List<String> watchedPackages;
   final int thresholdMinutes;
 
-  static const List<int> thresholdPresets = <int>[5, 15, 20, 30];
+  static const List<int> thresholdPresets = <int>[1, 5, 15, 20, 30];
 
   static const List<DistractingAppOption> defaultApps = <DistractingAppOption>[
     DistractingAppOption(
@@ -112,10 +112,7 @@ class DoomscrollShieldConfig {
 
 /// Summary returned after syncing flashcards to the floating overlay cache.
 class BubbleSyncSummary {
-  const BubbleSyncSummary({
-    required this.cardCount,
-    required this.deckCount,
-  });
+  const BubbleSyncSummary({required this.cardCount, required this.deckCount});
 
   final int cardCount;
   final int deckCount;
@@ -281,7 +278,8 @@ class StudyBubbleService {
   Future<DoomscrollShieldConfig> loadShieldConfig() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     final bool enabled =
-        prefs.getBool(_keyShieldEnabled) ?? DoomscrollShieldConfig.defaults.enabled;
+        prefs.getBool(_keyShieldEnabled) ??
+        DoomscrollShieldConfig.defaults.enabled;
     final List<String> packages =
         prefs.getStringList(_keyWatchedPackages) ??
         DoomscrollShieldConfig.defaults.watchedPackages;
@@ -296,24 +294,48 @@ class StudyBubbleService {
   }
 
   /// Persists Doomscroll Shield settings locally and forwards them to Android.
-  Future<void> saveShieldConfig(DoomscrollShieldConfig config) async {
+  /// Returns `true` when Android accepted and started/updated the shield
+  /// monitoring service (or when running on a non-Android platform).
+  Future<bool> saveShieldConfig(DoomscrollShieldConfig config) async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyShieldEnabled, config.enabled);
     await prefs.setStringList(_keyWatchedPackages, config.watchedPackages);
     await prefs.setInt(_keyThresholdMinutes, config.thresholdMinutes);
 
-    if (!isAndroidSupported) return;
+    if (!isAndroidSupported) return true;
     try {
-      await _channel.invokeMethod<bool>('updateShieldConfig', <String, Object>{
-        'enabled': config.enabled,
-        'watchedPackages': config.watchedPackages,
-        'thresholdMinutes': config.thresholdMinutes,
-      });
+      return await _channel.invokeMethod<bool>(
+            'updateShieldConfig',
+            <String, Object>{
+              'enabled': config.enabled,
+              'watchedPackages': config.watchedPackages,
+              'thresholdMinutes': config.thresholdMinutes,
+            },
+          ) ??
+          false;
     } on MissingPluginException {
       // Safe no-op in tests.
+      return false;
     } on PlatformException {
       // Ignore native update errors; config remains persisted locally.
+      return false;
     }
+  }
+
+  /// Restores Doomscroll Shield monitoring on app launch when the user
+  /// previously enabled it and Android overlay permission is granted.
+  Future<bool> restoreShieldIfEnabled({
+    required StudyRepository repository,
+  }) async {
+    if (!isAndroidSupported) return false;
+    final DoomscrollShieldConfig config = await loadShieldConfig();
+    if (!config.enabled || config.watchedPackages.isEmpty) return false;
+
+    final StudyBubblePermissions perms = await checkPermissions();
+    if (!perms.overlayGranted) return false;
+
+    await syncDueCards(repository);
+    return saveShieldConfig(config);
   }
 
   /// Syncs a Pomodoro state snapshot to the native Study Bubble overlay so it
@@ -329,17 +351,14 @@ class StudyBubbleService {
   }) async {
     if (!isAndroidSupported) return;
     try {
-      await _channel.invokeMethod<bool>(
-        'syncPomodoroState',
-        <String, Object?>{
-          'isActive': isActive,
-          'isRunning': isRunning,
-          'isBreak': isBreak,
-          'remainingSeconds': remainingSeconds,
-          'totalSeconds': totalSeconds,
-          'endTimeMs': endTimeMs,
-        },
-      );
+      await _channel.invokeMethod<bool>('syncPomodoroState', <String, Object?>{
+        'isActive': isActive,
+        'isRunning': isRunning,
+        'isBreak': isBreak,
+        'remainingSeconds': remainingSeconds,
+        'totalSeconds': totalSeconds,
+        'endTimeMs': endTimeMs,
+      });
     } on MissingPluginException {
       // Safe no-op on non-Android platforms and tests.
     } on PlatformException {
@@ -541,7 +560,8 @@ class StudyBubbleService {
     final bool isActive = raw['isActive'] == true;
     final bool isRunning = raw['isRunning'] == true;
     final bool isBreak = raw['isBreak'] == true;
-    final int remainingSeconds = (raw['remainingSeconds'] as num?)?.toInt() ?? 0;
+    final int remainingSeconds =
+        (raw['remainingSeconds'] as num?)?.toInt() ?? 0;
     final int totalSeconds = (raw['totalSeconds'] as num?)?.toInt() ?? 0;
     final int? endTimeMs = (raw['endTimeMs'] as num?)?.toInt();
 

@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.Settings
+import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -205,6 +206,10 @@ class MainActivity : FlutterActivity() {
                     }
                     "startBubble" -> {
                         if (!Settings.canDrawOverlays(this@MainActivity)) {
+                            Log.w(
+                                SHIELD_LOG_TAG,
+                                "startBubble aborted: SYSTEM_ALERT_WINDOW overlay permission missing.",
+                            )
                             result.success(false)
                             return@setMethodCallHandler
                         }
@@ -224,16 +229,31 @@ class MainActivity : FlutterActivity() {
                                 thresholdMinutes = threshold,
                             )
                         }
+                        StudyBubbleService.saveBubbleEnabled(this@MainActivity, true)
                         startStudyBubbleService(StudyBubbleService.ACTION_START)
                         result.success(true)
                     }
                     "stopBubble" -> {
-                        val stopIntent = Intent(this@MainActivity, StudyBubbleService::class.java)
-                        stopService(stopIntent)
+                        StudyBubbleService.saveBubbleEnabled(this@MainActivity, false)
+                        if (StudyBubbleService.isRunning &&
+                            StudyBubbleService.isShieldEnabled(this@MainActivity)
+                        ) {
+                            Log.d(
+                                SHIELD_LOG_TAG,
+                                "stopBubble: hiding resting bubble while keeping Doomscroll Shield active.",
+                            )
+                            startStudyBubbleService(StudyBubbleService.ACTION_REFRESH_DATA)
+                        } else {
+                            val stopIntent = Intent(this@MainActivity, StudyBubbleService::class.java)
+                            stopService(stopIntent)
+                        }
                         result.success(true)
                     }
                     "isBubbleRunning" -> {
-                        result.success(StudyBubbleService.isRunning)
+                        result.success(
+                            StudyBubbleService.isRunning &&
+                                StudyBubbleService.isBubbleEnabled(this@MainActivity),
+                        )
                     }
                     "syncDueCards" -> {
                         val cardsJson = call.argument<String>("cardsJson") ?: "[]"
@@ -269,10 +289,41 @@ class MainActivity : FlutterActivity() {
                             watchedPackages = packages,
                             thresholdMinutes = threshold,
                         )
-                        if (StudyBubbleService.isRunning) {
-                            startStudyBubbleService(StudyBubbleService.ACTION_REFRESH_DATA)
+                        val overlayGranted = Settings.canDrawOverlays(this@MainActivity)
+                        val usageGranted = StudyBubbleService.hasUsageAccessPermission(this@MainActivity)
+                        Log.d(
+                            SHIELD_LOG_TAG,
+                            "updateShieldConfig: enabled=$enabled, packages=$packages, " +
+                                "threshold=${threshold}m, overlayGranted=$overlayGranted, " +
+                                "usageAccessGranted=$usageGranted, " +
+                                "serviceRunning=${StudyBubbleService.isRunning}",
+                        )
+                        if (enabled) {
+                            if (overlayGranted) {
+                                val nextAction = if (StudyBubbleService.isRunning) {
+                                    StudyBubbleService.ACTION_REFRESH_DATA
+                                } else {
+                                    StudyBubbleService.ACTION_START_SHIELD
+                                }
+                                startStudyBubbleService(nextAction)
+                                result.success(true)
+                            } else {
+                                Log.w(
+                                    SHIELD_LOG_TAG,
+                                    "Doomscroll Shield enabled in config, but overlay permission is missing.",
+                                )
+                                result.success(false)
+                            }
+                        } else {
+                            if (StudyBubbleService.isRunning) {
+                                if (StudyBubbleService.isBubbleEnabled(this@MainActivity)) {
+                                    startStudyBubbleService(StudyBubbleService.ACTION_REFRESH_DATA)
+                                } else {
+                                    stopService(Intent(this@MainActivity, StudyBubbleService::class.java))
+                                }
+                            }
+                            result.success(true)
                         }
-                        result.success(true)
                     }
                     "syncPomodoroState" -> {
                         val isActive = call.argument<Boolean>("isActive") ?: false
@@ -318,9 +369,14 @@ class MainActivity : FlutterActivity() {
                     }
                     "triggerTestNudge" -> {
                         if (!Settings.canDrawOverlays(this@MainActivity)) {
+                            Log.w(
+                                SHIELD_LOG_TAG,
+                                "triggerTestNudge aborted: SYSTEM_ALERT_WINDOW overlay permission missing.",
+                            )
                             result.success(false)
                             return@setMethodCallHandler
                         }
+                        Log.d(SHIELD_LOG_TAG, "triggerTestNudge requested from Flutter.")
                         startStudyBubbleService(StudyBubbleService.ACTION_TRIGGER_TEST_NUDGE)
                         result.success(true)
                     }
@@ -520,6 +576,7 @@ class MainActivity : FlutterActivity() {
         private const val PROCESS_TEXT_CHANNEL = "com.example.owli/process_text"
         private const val STUDY_BUBBLE_CHANNEL = "com.example.owli/study_bubble"
         private const val SOUND_CHANNEL = "com.example.owli/sound"
+        private const val SHIELD_LOG_TAG = "OwliShield"
         private const val MAX_PROCESS_TEXT_LENGTH = 8000
         private const val REQUEST_CODE_POST_NOTIFICATIONS = 4215
     }

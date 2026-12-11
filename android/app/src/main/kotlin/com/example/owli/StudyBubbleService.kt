@@ -2,6 +2,7 @@
 
 import android.animation.ValueAnimator
 import android.app.AppOpsManager
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -28,9 +29,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import android.text.TextUtils
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -113,9 +116,12 @@ class StudyBubbleService : Service() {
     private var previewOverride: Boolean = false
     private var pendingBubbleReturnRunnable: Runnable? = null
 
+    private var bubbleEnabled: Boolean = false
     private var shieldEnabled: Boolean = false
     private var watchedPackages: Set<String> = emptySet()
+    private var effectiveWatchedPackages: Set<String> = emptySet()
     private var thresholdMinutes: Int = 15
+    private var shieldArmedAtMs: Long = 0L
 
     private var pomodoroActive: Boolean = false
     private var pomodoroRunning: Boolean = false
@@ -127,11 +133,18 @@ class StudyBubbleService : Service() {
     private var breakPulsePhase: Boolean = false
 
     private var focusGraceStartMs: Long = 0L
+    private var lastDetectedForegroundPackage: String? = null
+    private var lastDetectedForegroundEventMs: Long = 0L
+    private var lastForegroundQueryEndMs: Long = 0L
+    private var watchedSessionCanonicalPackage: String? = null
+    private var watchedSessionStartMs: Long = 0L
+    private var lastLoggedForegroundPackage: String? = null
+    private var loggedMissingUsageAccess: Boolean = false
 
     private val shieldPollRunnable = object : Runnable {
         override fun run() {
             checkDoomscrollShield()
-            if (shieldEnabled && watchedPackages.isNotEmpty()) {
+            if (shieldEnabled && effectiveWatchedPackages.isNotEmpty()) {
                 mainHandler.postDelayed(this, currentShieldPollIntervalMs())
             }
         }
@@ -200,17 +213,44 @@ class StudyBubbleService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_START
         if (action == ACTION_STOP) {
+            Log.d(TAG, "StudyBubbleService stopping (ACTION_STOP).")
+            saveBubbleEnabled(this, false)
             stopSelf()
             return START_NOT_STICKY
         }
 
-        if (!Settings.canDrawOverlays(this)) {
+        val overlayGranted = Settings.canDrawOverlays(this)
+        if (!overlayGranted) {
+            Log.w(
+                TAG,
+                "Cannot start StudyBubbleService (action=$action): overlay permission (SYSTEM_ALERT_WINDOW) is not granted.",
+            )
             stopSelf()
             return START_NOT_STICKY
+        }
+
+        reloadStateFromPrefs()
+        if (action == ACTION_START) {
+            bubbleEnabled = true
+            saveBubbleEnabled(this, true)
         }
 
         startForegroundNotification()
-        reloadStateFromPrefs()
+        Log.d(
+            TAG,
+            "Service started (action=$action): overlayGranted=$overlayGranted, " +
+                "usageAccessGranted=${hasUsageAccessPermission(this)}, " +
+                "bubbleEnabled=$bubbleEnabled, shieldEnabled=$shieldEnabled, " +
+                "watchedPackages=$effectiveWatchedPackages, thresholdMinutes=$thresholdMinutes, " +
+                "dueCards=${dueCards.size}, appInForeground=$isAppInForeground",
+        )
+
+        if (action == ACTION_REFRESH_DATA && !bubbleEnabled && !shieldEnabled && !previewOverride) {
+            Log.d(TAG, "Neither bubble nor Doomscroll Shield is enabled; stopping service.")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         ensureBubbleVisible()
         updateDueCountBadge()
         restartPomodoroTicker()
@@ -221,14 +261,25 @@ class StudyBubbleService : Service() {
                 if (quizOverlayView != null && !isAnimatingOverlay) {
                     renderQuizOverlay()
                 }
+                if (!bubbleEnabled && speechBubbleView == null && quizOverlayView == null && !previewOverride) {
+                    hideBubbleImmediately()
+                } else if (bubbleEnabled && !isAppInForeground) {
+                    revealBubble(animate = false)
+                }
             }
             ACTION_TRIGGER_TEST_NUDGE -> {
                 previewOverride = true
-                revealBubble(animate = true)
-                showSpeechBubble(DEFAULT_SPEECH_NUDGE_MESSAGE)
+                triggerShieldNudgeOnMainThread(DEFAULT_SPEECH_NUDGE_MESSAGE)
+            }
+            ACTION_START_SHIELD -> {
+                if (!bubbleEnabled || isAppInForeground) {
+                    hideBubbleImmediately()
+                } else {
+                    revealBubble(animate = false)
+                }
             }
             else -> {
-                if (isAppInForeground && !previewOverride) {
+                if ((isAppInForeground || !bubbleEnabled) && !previewOverride) {
                     hideBubbleImmediately()
                 } else {
                     revealBubble(animate = false)
@@ -240,10 +291,12 @@ class StudyBubbleService : Service() {
     }
 
     override fun onDestroy() {
+        Log.d(TAG, "StudyBubbleService destroyed.")
         mainHandler.removeCallbacks(shieldPollRunnable)
         mainHandler.removeCallbacks(pomodoroTickRunnable)
         mainHandler.removeCallbacks(speechAutoDismissRunnable)
         resetFocusGraceTracking()
+        resetWatchedSessionTracking()
         cancelPendingBubbleReturn()
         removeSpeechBubble(clearPreviewIfIdle = false)
         removeQuizOverlay(clearPreviewIfIdle = false)
@@ -257,17 +310,33 @@ class StudyBubbleService : Service() {
         super.onDestroy()
     }
 
+    private fun runOnMainThread(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     private fun handleForegroundStateChanged(inForeground: Boolean) {
         if (inForeground) {
             previewOverride = false
             resetFocusGraceTracking()
+            resetWatchedSessionTracking()
             cancelPendingBubbleReturn()
             removeSpeechBubble(clearPreviewIfIdle = false)
             removeQuizOverlay(clearPreviewIfIdle = false)
             hideBubbleImmediately()
         } else {
             updatePomodoroBubbleVisuals()
-            revealBubble(animate = true)
+            if (bubbleEnabled) {
+                revealBubble(animate = true)
+            } else {
+                hideBubbleImmediately()
+            }
+            if (shieldEnabled && effectiveWatchedPackages.isNotEmpty()) {
+                restartShieldPoller(initialDelayMs = 2_000L)
+            }
         }
     }
 
@@ -356,9 +425,20 @@ class StudyBubbleService : Service() {
             Notification.Builder(this)
         }
 
+        val notificationTitle = if (bubbleEnabled) {
+            "Owli Study Bubble active"
+        } else {
+            "Owli Doomscroll Shield active"
+        }
+        val notificationText = if (bubbleEnabled) {
+            "Tap the floating Owli bubble for quick flashcards."
+        } else {
+            "Watching selected apps to gently nudge you back to studying."
+        }
+
         val notification = builder
-            .setContentTitle("Owli Study Bubble active")
-            .setContentText("Tap the floating Owli bubble for quick flashcards.")
+            .setContentTitle(notificationTitle)
+            .setContentText(notificationText)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
             .setContentIntent(openPendingIntent)
@@ -398,9 +478,13 @@ class StudyBubbleService : Service() {
 
     private fun reloadStateFromPrefs() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        bubbleEnabled = prefs.getBoolean(KEY_BUBBLE_ENABLED, false)
         shieldEnabled = prefs.getBoolean(KEY_SHIELD_ENABLED, false)
         watchedPackages = prefs.getStringSet(KEY_SHIELD_PACKAGES, emptySet())?.toSet() ?: emptySet()
+        effectiveWatchedPackages = expandWatchedPackageAliases(watchedPackages)
         thresholdMinutes = prefs.getInt(KEY_SHIELD_THRESHOLD_MINUTES, 15).coerceIn(1, 180)
+        shieldArmedAtMs = prefs.getLong(KEY_SHIELD_ARMED_AT_MS, 0L)
+        loggedMissingUsageAccess = false
 
         val rawJson = prefs.getString(KEY_DUE_CARDS_JSON, null)
         val parsed = mutableListOf<CachedFlashcard>()
@@ -452,6 +536,9 @@ class StudyBubbleService : Service() {
         if (!isFocusActiveNow(now)) {
             resetFocusGraceTracking()
         }
+        if (!shieldEnabled || effectiveWatchedPackages.isEmpty()) {
+            resetWatchedSessionTracking()
+        }
     }
 
     private fun isFocusActiveNow(nowMs: Long): Boolean {
@@ -468,6 +555,12 @@ class StudyBubbleService : Service() {
         focusGraceStartMs = 0L
     }
 
+    private fun resetWatchedSessionTracking() {
+        watchedSessionCanonicalPackage = null
+        watchedSessionStartMs = 0L
+        lastLoggedForegroundPackage = null
+    }
+
     private fun currentShieldPollIntervalMs(): Long {
         return if (isFocusActiveNow(System.currentTimeMillis())) {
             FOCUS_SHIELD_POLL_INTERVAL_MS
@@ -476,13 +569,20 @@ class StudyBubbleService : Service() {
         }
     }
 
-    private fun restartShieldPoller() {
+    private fun restartShieldPoller(initialDelayMs: Long = currentShieldPollIntervalMs()) {
         mainHandler.removeCallbacks(shieldPollRunnable)
-        if (!shieldEnabled || watchedPackages.isEmpty()) {
+        if (!shieldEnabled || effectiveWatchedPackages.isEmpty()) {
             resetFocusGraceTracking()
+            resetWatchedSessionTracking()
             return
         }
-        mainHandler.postDelayed(shieldPollRunnable, currentShieldPollIntervalMs())
+        Log.d(
+            TAG,
+            "Shield poller armed: interval=${currentShieldPollIntervalMs()}ms, " +
+                "initialDelay=${initialDelayMs}ms, threshold=${thresholdMinutes}m, " +
+                "packages=$effectiveWatchedPackages",
+        )
+        mainHandler.postDelayed(shieldPollRunnable, initialDelayMs)
     }
 
     private fun restartPomodoroTicker() {
@@ -716,7 +816,7 @@ class StudyBubbleService : Service() {
 
     private fun handleBreakFinished(nowMs: Long) {
         if (isAppInForeground) return
-        if (!shieldEnabled || watchedPackages.isEmpty()) return
+        if (!shieldEnabled || effectiveWatchedPackages.isEmpty()) return
         if (quizOverlayView != null || isAnimatingOverlay) return
         if (!hasUsageAccessPermission(this)) return
 
@@ -724,14 +824,18 @@ class StudyBubbleService : Service() {
             getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return
         val foregroundPackage = detectCurrentForegroundPackage(usageStatsManager, nowMs)
             ?: return
-        if (foregroundPackage !in watchedPackages) return
+        if (canonicalWatchedPackage(foregroundPackage) == null) return
 
-        revealBubble(animate = true)
-        showSpeechBubble(BREAK_OVER_SPEECH_NUDGE_MESSAGE, playHootSound = false)
+        Log.d(TAG, "Break finished while in watched app $foregroundPackage; triggering Break Over nudge.")
+        triggerShieldNudgeOnMainThread(BREAK_OVER_SPEECH_NUDGE_MESSAGE, playHootSound = false)
     }
 
     private fun ensureBubbleVisible() {
         if (bubbleView != null) return
+        if (!Settings.canDrawOverlays(this)) {
+            Log.w(TAG, "ensureBubbleVisible skipped: SYSTEM_ALERT_WINDOW permission not granted.")
+            return
+        }
 
         val orbSizePx = dp(64)
         val orbAreaSizePx = dp(72)
@@ -743,12 +847,13 @@ class StudyBubbleService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = metrics.widthPixels - orbAreaSizePx - marginPx
-            y = (metrics.heightPixels * 0.28f).toInt()
+            x = (metrics.widthPixels - orbAreaSizePx - marginPx).coerceAtLeast(marginPx)
+            y = (metrics.heightPixels * 0.28f).toInt().coerceAtLeast(dp(48))
         }
 
         val root = LinearLayout(this).apply {
@@ -756,7 +861,11 @@ class StudyBubbleService : Service() {
             gravity = Gravity.CENTER_HORIZONTAL
             clipChildren = false
             clipToPadding = false
-            visibility = if (isAppInForeground && !previewOverride) View.GONE else View.VISIBLE
+            visibility = if ((isAppInForeground || !bubbleEnabled) && !previewOverride) {
+                View.GONE
+            } else {
+                View.VISIBLE
+            }
         }
 
         val orbArea = FrameLayout(this).apply {
@@ -955,15 +1064,32 @@ class StudyBubbleService : Service() {
 
         bubbleView = root
         bubbleParams = params
-        try {
-            windowManager.addView(root, params)
-        } catch (_: Exception) {
-            bubbleView = null
-            orbContainerView = null
-            pomodoroRingView = null
-            pomodoroPillView = null
-            bubbleParams = null
-            dueBadgeView = null
+        runOnMainThread {
+            if (!Settings.canDrawOverlays(this)) {
+                Log.w(TAG, "bubbleView addView aborted: overlay permission revoked.")
+                bubbleView = null
+                orbContainerView = null
+                pomodoroRingView = null
+                pomodoroPillView = null
+                bubbleParams = null
+                dueBadgeView = null
+                return@runOnMainThread
+            }
+            try {
+                windowManager.addView(root, params)
+                Log.d(
+                    TAG,
+                    "windowManager.addView succeeded for bubbleView (x=${params.x}, y=${params.y}, visible=${root.visibility == View.VISIBLE}).",
+                )
+            } catch (error: Exception) {
+                Log.e(TAG, "windowManager.addView failed for bubbleView", error)
+                bubbleView = null
+                orbContainerView = null
+                pomodoroRingView = null
+                pomodoroPillView = null
+                bubbleParams = null
+                dueBadgeView = null
+            }
         }
     }
 
@@ -1012,200 +1138,260 @@ class StudyBubbleService : Service() {
     // Cosmic Speech-Bubble Tooltip Nudge (anchored to the Owli bubble)
     // -------------------------------------------------------------------------
 
+    private fun triggerShieldNudgeOnMainThread(
+        message: String,
+        playHootSound: Boolean = true,
+    ) {
+        mainHandler.post {
+            if (!Settings.canDrawOverlays(this)) {
+                Log.w(TAG, "Cannot render Doomscroll Shield overlay: overlay permission missing.")
+                return@post
+            }
+            ensureBubbleVisible()
+            revealBubble(animate = true)
+            showSpeechBubble(message, playHootSound = playHootSound)
+        }
+    }
+
     private fun showSpeechBubble(message: String, playHootSound: Boolean = true) {
-        removeSpeechBubble(clearPreviewIfIdle = false)
-        val anchor = bubbleParams ?: return
-        val metrics = resources.displayMetrics
-        val screenW = metrics.widthPixels
-        val screenH = metrics.heightPixels
-        val bubbleWindowPx = bubbleView?.width?.takeIf { it > 0 } ?: dp(76)
-        val isDockedRight = (anchor.x + bubbleWindowPx / 2) >= (screenW / 2)
+        runOnMainThread {
+            if (!Settings.canDrawOverlays(this)) {
+                Log.w(TAG, "showSpeechBubble aborted: overlay permission missing.")
+                return@runOnMainThread
+            }
+            removeSpeechBubble(clearPreviewIfIdle = false)
+            if (bubbleParams == null) {
+                ensureBubbleVisible()
+            }
+            val anchor = bubbleParams ?: run {
+                Log.w(TAG, "showSpeechBubble aborted: bubbleParams unavailable.")
+                return@runOnMainThread
+            }
+            val metrics = resources.displayMetrics
+            val screenW = metrics.widthPixels
+            val screenH = metrics.heightPixels
+            val bubbleWindowPx = bubbleView?.width?.takeIf { it > 0 } ?: dp(76)
+            val isDockedRight = (anchor.x + bubbleWindowPx / 2) >= (screenW / 2)
 
-        val tooltipWidth = min(dp(236), screenW - bubbleWindowPx - dp(20))
-        val targetX = if (isDockedRight) {
-            (anchor.x - tooltipWidth - dp(2)).coerceAtLeast(dp(8))
-        } else {
-            (anchor.x + bubbleWindowPx + dp(2)).coerceAtMost(screenW - tooltipWidth - dp(8))
-        }
-        val targetY = (anchor.y + dp(2)).coerceIn(dp(28), screenH - dp(128))
+            val maxAvailableWidth = (screenW - bubbleWindowPx - dp(20)).coerceAtLeast(dp(180))
+            val tooltipWidth = min(dp(244), maxAvailableWidth).coerceAtLeast(dp(180))
+            val targetX = if (isDockedRight) {
+                (anchor.x - tooltipWidth - dp(2)).coerceAtLeast(dp(8))
+            } else {
+                (anchor.x + bubbleWindowPx + dp(2)).coerceAtMost((screenW - tooltipWidth - dp(8)).coerceAtLeast(dp(8)))
+            }
+            val maxY = (screenH - dp(128)).coerceAtLeast(dp(28))
+            val targetY = (anchor.y + dp(2)).coerceIn(dp(28), maxY)
 
-        val params = WindowManager.LayoutParams(
-            tooltipWidth,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = targetX
-            y = targetY
-        }
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            clipChildren = false
-            clipToPadding = false
-        }
-
-        val pointerView = TrianglePointerView(this, pointsRight = isDockedRight).apply {
-            elevation = dp(8).toFloat()
-            translationX = if (isDockedRight) -dpf(1.5f).toFloat() else dpf(1.5f).toFloat()
-        }
-        val pointerLp = LinearLayout.LayoutParams(dp(10), dp(18))
-
-        val bubbleCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(
-                    Color.parseColor("#FFFDF7"),
-                    Color.parseColor("#FEF3D6"),
-                ),
+            val params = WindowManager.LayoutParams(
+                tooltipWidth,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                overlayWindowType(),
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
             ).apply {
-                cornerRadius = dp(18).toFloat()
-                setStroke(dpf(1.5f), Color.parseColor("#F5B041"))
+                gravity = Gravity.TOP or Gravity.START
+                x = targetX
+                y = targetY
             }
-            elevation = dp(8).toFloat()
-            setPadding(dp(12), dp(10), dp(10), dp(10))
-            setOnClickListener {
-                if (isAnimatingOverlay) return@setOnClickListener
-                removeSpeechBubble(clearPreviewIfIdle = false)
-                activeNudgeBanner = DEFAULT_QUIZ_NUDGE_MESSAGE
-                reloadStateFromPrefs()
-                isCardFlipped = false
-                showQuizOverlay()
+
+            val container = object : LinearLayout(this) {
+                override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                    if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                        removeSpeechBubble(clearPreviewIfIdle = true)
+                        return true
+                    }
+                    return super.dispatchKeyEvent(event)
+                }
+            }.apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
             }
-        }
 
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
-        }
-
-        val messageView = TextView(this).apply {
-            text = message
-            setTextColor(Color.parseColor("#241152"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTypeface(null, Typeface.BOLD)
-            setLineSpacing(0f, 1.15f)
-        }
-        topRow.addView(
-            messageView,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-            },
-        )
-
-        val dismissBtn = TextView(this).apply {
-            text = "✕"
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#6E4508"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTypeface(null, Typeface.BOLD)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.argb(52, 245, 176, 65))
+            val openQuizAction: () -> Unit = {
+                if (!isAnimatingOverlay) {
+                    removeSpeechBubble(clearPreviewIfIdle = false)
+                    activeNudgeBanner = DEFAULT_QUIZ_NUDGE_MESSAGE
+                    reloadStateFromPrefs()
+                    isCardFlipped = false
+                    showQuizOverlay()
+                }
             }
-            setOnClickListener {
-                removeSpeechBubble(clearPreviewIfIdle = true)
-            }
-        }
-        topRow.addView(dismissBtn, LinearLayout.LayoutParams(dp(22), dp(22)))
-        bubbleCard.addView(
-            topRow,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ),
-        )
 
-        val footerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, 0)
-        }
-        val reviewPill = TextView(this).apply {
-            text = "Review"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTypeface(null, Typeface.BOLD)
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(
-                    Color.parseColor("#8B3DFF"),
-                    Color.parseColor("#6D28D9"),
+            val pointerView = TrianglePointerView(this, pointsRight = isDockedRight).apply {
+                elevation = dp(8).toFloat()
+                translationX = if (isDockedRight) -dpf(1.5f).toFloat() else dpf(1.5f).toFloat()
+            }
+            val pointerLp = LinearLayout.LayoutParams(dp(10), dp(18))
+
+            val bubbleCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(
+                        Color.parseColor("#FFFDF7"),
+                        Color.parseColor("#FEF3D6"),
+                    ),
+                ).apply {
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dpf(1.5f), Color.parseColor("#F5B041"))
+                }
+                elevation = dp(8).toFloat()
+                setPadding(dp(12), dp(10), dp(10), dp(10))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { openQuizAction() }
+            }
+
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
+            }
+
+            val messageView = TextView(this).apply {
+                text = message
+                setTextColor(Color.parseColor("#241152"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTypeface(null, Typeface.BOLD)
+                setLineSpacing(0f, 1.15f)
+            }
+            topRow.addView(
+                messageView,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(6)
+                },
+            )
+
+            val dismissBtn = TextView(this).apply {
+                text = "✕"
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#6E4508"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTypeface(null, Typeface.BOLD)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.argb(52, 245, 176, 65))
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    removeSpeechBubble(clearPreviewIfIdle = true)
+                }
+            }
+            topRow.addView(dismissBtn, LinearLayout.LayoutParams(dp(24), dp(24)))
+            bubbleCard.addView(
+                topRow,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                 ),
-            ).apply {
-                cornerRadius = dp(999).toFloat()
+            )
+
+            val footerRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, 0)
             }
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-        }
-        footerRow.addView(reviewPill)
-
-        val hintLabel = TextView(this).apply {
-            text = if (dueCards.isNotEmpty()) "${dueCards.size} due ready" else "Quick quiz"
-            setTextColor(Color.parseColor("#6E4508"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(dp(8), 0, 0, 0)
-        }
-        footerRow.addView(hintLabel)
-        bubbleCard.addView(footerRow)
-
-        val cardLp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        if (isDockedRight) {
-            container.addView(bubbleCard, cardLp)
-            container.addView(pointerView, pointerLp)
-        } else {
-            container.addView(pointerView, pointerLp)
-            container.addView(bubbleCard, cardLp)
-        }
-
-        // Slide & scale out from the Owli bubble
-        container.pivotX = if (isDockedRight) tooltipWidth.toFloat() else 0f
-        container.pivotY = dp(24).toFloat()
-        container.alpha = 0f
-        container.scaleX = 0.72f
-        container.scaleY = 0.72f
-        container.translationX = if (isDockedRight) dp(14).toFloat() else -dp(14).toFloat()
-
-        speechBubbleView = container
-        try {
-            windowManager.addView(container, params)
-            if (playHootSound) {
-                OwliSoundManager.play(this, OwliSoundManager.SOUND_HOOT)
+            val reviewPill = TextView(this).apply {
+                text = if (dueCards.isNotEmpty()) "Review" else "Open Owli"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTypeface(null, Typeface.BOLD)
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    intArrayOf(
+                        Color.parseColor("#8B3DFF"),
+                        Color.parseColor("#6D28D9"),
+                    ),
+                ).apply {
+                    cornerRadius = dp(999).toFloat()
+                }
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { openQuizAction() }
             }
-            container.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .translationX(0f)
-                .setDuration(220L)
-                .setInterpolator(OvershootInterpolator(1.08f))
-                .start()
-            mainHandler.removeCallbacks(speechAutoDismissRunnable)
-            mainHandler.postDelayed(speechAutoDismissRunnable, SPEECH_AUTO_DISMISS_MS)
-        } catch (_: Exception) {
-            speechBubbleView = null
+            footerRow.addView(reviewPill)
+
+            val hintLabel = TextView(this).apply {
+                text = if (dueCards.isNotEmpty()) "${dueCards.size} due ready" else "Focus nudge"
+                setTextColor(Color.parseColor("#6E4508"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(8), 0, 0, 0)
+            }
+            footerRow.addView(hintLabel)
+            bubbleCard.addView(footerRow)
+
+            val cardLp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            if (isDockedRight) {
+                container.addView(bubbleCard, cardLp)
+                container.addView(pointerView, pointerLp)
+            } else {
+                container.addView(pointerView, pointerLp)
+                container.addView(bubbleCard, cardLp)
+            }
+
+            // Slide & scale out from the Owli bubble
+            container.pivotX = if (isDockedRight) tooltipWidth.toFloat() else 0f
+            container.pivotY = dp(24).toFloat()
+            container.alpha = 0f
+            container.scaleX = 0.72f
+            container.scaleY = 0.72f
+            container.translationX = if (isDockedRight) dp(14).toFloat() else -dp(14).toFloat()
+
+            speechBubbleView = container
+            try {
+                windowManager.addView(container, params)
+                Log.d(
+                    TAG,
+                    "windowManager.addView succeeded for shield popup (width=$tooltipWidth, x=$targetX, y=$targetY, type=${params.type}, flags=${params.flags}).",
+                )
+                if (playHootSound) {
+                    OwliSoundManager.play(this, OwliSoundManager.SOUND_HOOT)
+                }
+                container.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .translationX(0f)
+                    .setDuration(220L)
+                    .setInterpolator(OvershootInterpolator(1.08f))
+                    .start()
+                mainHandler.removeCallbacks(speechAutoDismissRunnable)
+                mainHandler.postDelayed(speechAutoDismissRunnable, SPEECH_AUTO_DISMISS_MS)
+            } catch (error: Exception) {
+                Log.e(TAG, "windowManager.addView failed for shield popup", error)
+                speechBubbleView = null
+            }
         }
     }
 
     private fun removeSpeechBubble(clearPreviewIfIdle: Boolean) {
-        mainHandler.removeCallbacks(speechAutoDismissRunnable)
-        val view = speechBubbleView
-        speechBubbleView = null
-        if (view != null) {
-            view.animate().cancel()
-            try {
-                windowManager.removeView(view)
-            } catch (_: Exception) {
+        runOnMainThread {
+            mainHandler.removeCallbacks(speechAutoDismissRunnable)
+            val view = speechBubbleView
+            speechBubbleView = null
+            if (view != null) {
+                view.animate().cancel()
+                try {
+                    windowManager.removeView(view)
+                } catch (error: Exception) {
+                    Log.w(TAG, "windowManager.removeView failed for shield popup: ${error.message}")
+                }
             }
-        }
-        if (clearPreviewIfIdle && quizOverlayView == null && previewOverride && isAppInForeground) {
-            previewOverride = false
-            hideBubbleImmediately()
+            if (clearPreviewIfIdle && quizOverlayView == null) {
+                if (previewOverride && isAppInForeground) {
+                    previewOverride = false
+                    hideBubbleImmediately()
+                } else if (!bubbleEnabled) {
+                    previewOverride = false
+                    hideBubbleImmediately()
+                }
+            }
         }
     }
 
@@ -1249,6 +1435,10 @@ class StudyBubbleService : Service() {
 
     private fun showQuizOverlay() {
         if (isAnimatingOverlay) return
+        if (!Settings.canDrawOverlays(this)) {
+            Log.w(TAG, "showQuizOverlay aborted: overlay permission missing.")
+            return
+        }
         removeSpeechBubble(clearPreviewIfIdle = false)
         if (quizOverlayView != null) {
             renderQuizOverlay()
@@ -1280,14 +1470,14 @@ class StudyBubbleService : Service() {
         }
 
         val screenW = resources.displayMetrics.widthPixels
-        val cardWidth = min(screenW - dp(32), dp(348))
+        val cardWidth = min(screenW - dp(32), dp(348)).coerceAtLeast(dp(260))
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -1387,15 +1577,22 @@ class StudyBubbleService : Service() {
         contentColumn.alpha = 0f
         try {
             windowManager.addView(overlayRoot, params)
-        } catch (_: Exception) {
+            Log.d(
+                TAG,
+                "windowManager.addView succeeded for quizOverlayView (cardWidth=$cardWidth, type=${params.type}, flags=${params.flags}).",
+            )
+        } catch (error: Exception) {
+            Log.e(TAG, "windowManager.addView failed for quizOverlayView", error)
             quizOverlayView = null
             quizScrimView = null
             quizCardShellView = null
             quizContentView = null
             quizCardFaceView = null
             isAnimatingOverlay = false
-            if (!isAppInForeground) {
+            if (bubbleEnabled && !isAppInForeground) {
                 revealBubble(animate = false)
+            } else {
+                hideBubbleImmediately()
             }
             return
         }
@@ -1522,7 +1719,7 @@ class StudyBubbleService : Service() {
         val returnRunnable = Runnable {
             pendingBubbleReturnRunnable = null
             val bubble = bubbleView
-            if (bubble != null && !isAppInForeground) {
+            if (bubble != null && bubbleEnabled && !isAppInForeground) {
                 bubble.animate().cancel()
                 bubble.visibility = View.VISIBLE
                 bubble.alpha = 0f
@@ -1570,11 +1767,12 @@ class StudyBubbleService : Service() {
                     isSwipingOut = false
                     try {
                         windowManager.removeView(overlayRoot)
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
+                        Log.w(TAG, "windowManager.removeView failed for quizOverlayView: ${error.message}")
                     }
                 }
                 isAnimatingOverlay = false
-                if (speechBubbleView == null && previewOverride && isAppInForeground) {
+                if (speechBubbleView == null && (!bubbleEnabled || (previewOverride && isAppInForeground))) {
                     previewOverride = false
                     hideBubbleImmediately()
                 }
@@ -1765,19 +1963,43 @@ class StudyBubbleService : Service() {
                 ).apply { bottomMargin = dp(14) },
             )
 
-            val doneBtn = makeGradientPillButton(
-                label = "Close",
+            val emptyActionsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            val openOwliBtn = makeGradientPillButton(
+                label = "Open Owli",
                 startColor = Color.parseColor("#8B3DFF"),
                 endColor = Color.parseColor("#6D28D9"),
             ) {
                 activeNudgeBanner = null
+                removeQuizOverlay(clearPreviewIfIdle = true)
+                val openIntent = Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+                startActivity(openIntent)
+            }
+            val doneBtn = makePillButton(
+                label = "Close",
+                bgColor = Color.argb(46, 255, 255, 255),
+                textColor = Color.WHITE,
+                borderColor = Color.argb(115, 226, 212, 255),
+            ) {
+                activeNudgeBanner = null
                 dismissQuizOverlayAnimated()
             }
-            root.addView(
+            emptyActionsRow.addView(
+                openOwliBtn,
+                LinearLayout.LayoutParams(0, dp(46), 1.2f).apply { marginEnd = dp(10) },
+            )
+            emptyActionsRow.addView(
                 doneBtn,
+                LinearLayout.LayoutParams(0, dp(46), 0.9f),
+            )
+            root.addView(
+                emptyActionsRow,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(46),
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                 ),
             )
             addQuizPomodoroFooter(root)
@@ -2406,14 +2628,38 @@ class StudyBubbleService : Service() {
     private fun checkDoomscrollShield() {
         if (isAppInForeground) {
             resetFocusGraceTracking()
+            resetWatchedSessionTracking()
             return
         }
-        if (!shieldEnabled || watchedPackages.isEmpty()) {
+        if (!shieldEnabled || effectiveWatchedPackages.isEmpty()) {
             resetFocusGraceTracking()
+            resetWatchedSessionTracking()
             return
         }
         if (quizOverlayView != null || speechBubbleView != null || isAnimatingOverlay) return
-        if (!hasUsageAccessPermission(this)) return
+
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val isScreenInteractive = powerManager?.isInteractive ?: true
+        val isDeviceLocked = keyguardManager?.isKeyguardLocked ?: false
+        if (!isScreenInteractive || isDeviceLocked) {
+            lastDetectedForegroundPackage = null
+            resetFocusGraceTracking()
+            resetWatchedSessionTracking()
+            return
+        }
+
+        if (!hasUsageAccessPermission(this)) {
+            if (!loggedMissingUsageAccess) {
+                loggedMissingUsageAccess = true
+                Log.w(
+                    TAG,
+                    "Doomscroll Shield poll skipped: Usage Access permission (PACKAGE_USAGE_STATS) is not granted.",
+                )
+            }
+            return
+        }
+        loggedMissingUsageAccess = false
 
         val now = System.currentTimeMillis()
 
@@ -2421,26 +2667,44 @@ class StudyBubbleService : Service() {
         // Break completion is handled immediately by pomodoroTickRunnable -> handleBreakFinished().
         if (isBreakActiveNow(now)) {
             resetFocusGraceTracking()
+            resetWatchedSessionTracking()
             return
         }
 
         val usageStatsManager =
             getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return
         val foregroundPackage = detectCurrentForegroundPackage(usageStatsManager, now)
-        val inWatchedApp = foregroundPackage != null && foregroundPackage in watchedPackages
+        val matchedCanonical = foregroundPackage?.let { canonicalWatchedPackage(it) }
+        val inWatchedApp = matchedCanonical != null
 
-        // State 2 — Focus Active: poll every 10s, allow a 30s grace period for quick replies,
+        if (foregroundPackage != lastLoggedForegroundPackage) {
+            lastLoggedForegroundPackage = foregroundPackage
+            Log.d(
+                TAG,
+                "Foreground app detected: pkg=${foregroundPackage ?: "none"}, " +
+                    "watched=$inWatchedApp (canonical=${matchedCanonical ?: "none"}), " +
+                    "mode=${if (isFocusActiveNow(now)) "FOCUS" else "IDLE"}",
+            )
+        }
+
+        // State 2 — Focus Active: poll every 5s, allow a 30s grace period for quick replies,
         // then nudge with a 2-minute cooldown.
         if (isFocusActiveNow(now)) {
+            resetWatchedSessionTracking()
             if (!inWatchedApp) {
                 resetFocusGraceTracking()
                 return
             }
             if (focusGraceStartMs == 0L) {
                 focusGraceStartMs = now
+                Log.d(
+                    TAG,
+                    "Focus mode watched app entered: pkg=$foregroundPackage (grace=${FOCUS_GRACE_PERIOD_MS / 1000}s).",
+                )
                 return
             }
-            if (now - focusGraceStartMs < FOCUS_GRACE_PERIOD_MS) {
+            val graceElapsedMs = now - focusGraceStartMs
+            if (graceElapsedMs < FOCUS_GRACE_PERIOD_MS) {
                 return
             }
 
@@ -2450,38 +2714,69 @@ class StudyBubbleService : Service() {
 
             val remainingSec = computeEffectiveRemainingSeconds(now)
             val minsLeft = ((remainingSec + 59) / 60).coerceAtLeast(1)
+            Log.d(
+                TAG,
+                "Threshold reached in FOCUS mode! pkg=$foregroundPackage, " +
+                    "dwell=${graceElapsedMs / 1000}s >= grace=${FOCUS_GRACE_PERIOD_MS / 1000}s. Triggering shield overlay.",
+            )
             prefs.edit().putLong(KEY_FOCUS_LAST_NUDGE_MS, now).apply()
             focusGraceStartMs = 0L
-            revealBubble(animate = true)
-            showSpeechBubble("Focus active (${minsLeft}m left) — knock out 2 quick cards instead?")
+            triggerShieldNudgeOnMainThread(
+                "Focus active (${minsLeft}m left) — knock out 2 quick cards instead?",
+            )
             return
         }
 
-        // State 3 — Pomodoro Idle (or Paused): standard thresholdMinutes + 15-minute cooldown.
+        // State 3 — Pomodoro Idle (or Paused): live continuous dwell-time tracking
+        // against thresholdMinutes so scrolling inside single-Activity apps (Reels,
+        // Shorts, TikTok) always triggers reliably, even with 0 synced cards.
         resetFocusGraceTracking()
-        if (dueCards.isEmpty()) return
-        if (!inWatchedApp) return
+        if (matchedCanonical == null) {
+            watchedSessionCanonicalPackage = null
+            watchedSessionStartMs = 0L
+            return
+        }
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val lastNudgeMs = prefs.getLong(KEY_LAST_NUDGE_MS, 0L)
-        if (now - lastNudgeMs < SHIELD_COOLDOWN_MS) return
-
         val thresholdMs = thresholdMinutes * 60_000L
-        val windowStart = now - maxOf(thresholdMs * 2L, 60L * 60_000L)
-        val stats = usageStatsManager.queryUsageStats(
-            UsageStatsManager.INTERVAL_DAILY,
-            windowStart,
-            now,
-        ) ?: return
+        val idleCooldownMs = minOf(SHIELD_COOLDOWN_MS, thresholdMs).coerceAtLeast(60_000L)
 
-        val totalForegroundMs = stats
-            .filter { it.packageName == foregroundPackage }
-            .sumOf { it.totalTimeInForeground }
+        if (watchedSessionCanonicalPackage != matchedCanonical || watchedSessionStartMs <= 0L) {
+            watchedSessionCanonicalPackage = matchedCanonical
+            val anchorFloor = maxOf(shieldArmedAtMs, lastNudgeMs)
+            val eventAnchor = if (
+                lastDetectedForegroundEventMs > anchorFloor &&
+                lastDetectedForegroundEventMs <= now
+            ) {
+                lastDetectedForegroundEventMs
+            } else {
+                now
+            }
+            watchedSessionStartMs = eventAnchor
+            Log.d(
+                TAG,
+                "Started watched session: pkg=$foregroundPackage (canonical=$matchedCanonical), " +
+                    "threshold=${thresholdMinutes}m, dueCards=${dueCards.size}.",
+            )
+        }
 
-        if (totalForegroundMs >= thresholdMs) {
+        val dwellMs = (now - watchedSessionStartMs).coerceAtLeast(0L)
+        if (now - lastNudgeMs < idleCooldownMs) {
+            return
+        }
+
+        if (dwellMs >= thresholdMs) {
+            Log.d(
+                TAG,
+                "Threshold reached in IDLE mode! pkg=$foregroundPackage, " +
+                    "dwell=${dwellMs / 1000}s >= threshold=${thresholdMs / 1000}s. Triggering shield overlay.",
+            )
             prefs.edit().putLong(KEY_LAST_NUDGE_MS, now).apply()
-            revealBubble(animate = true)
-            showSpeechBubble(DEFAULT_SPEECH_NUDGE_MESSAGE)
+            // Reset session start so dismissing and continuing to scroll another full
+            // threshold interval cleanly re-triggers the nudge.
+            watchedSessionStartMs = now
+            triggerShieldNudgeOnMainThread(DEFAULT_SPEECH_NUDGE_MESSAGE)
         }
     }
 
@@ -2489,77 +2784,165 @@ class StudyBubbleService : Service() {
         usageStatsManager: UsageStatsManager,
         nowMs: Long,
     ): String? {
-        val events = usageStatsManager.queryEvents(nowMs - 2L * 60_000L, nowMs)
+        val queryStart = if (lastForegroundQueryEndMs > 0L && lastDetectedForegroundPackage != null) {
+            maxOf(lastForegroundQueryEndMs - 5_000L, nowMs - FOREGROUND_EVENT_LOOKBACK_MS)
+        } else {
+            nowMs - FOREGROUND_EVENT_LOOKBACK_MS
+        }
+        lastForegroundQueryEndMs = nowMs
+
+        val events = try {
+            usageStatsManager.queryEvents(queryStart, nowMs)
+        } catch (error: Exception) {
+            Log.e(TAG, "UsageStatsManager.queryEvents failed", error)
+            return lastDetectedForegroundPackage
+        }
+
         val event = UsageEvents.Event()
-        var latestPackage: String? = null
+        var latestPackage = lastDetectedForegroundPackage
+        var latestEventTimeMs = lastDetectedForegroundEventMs
+        var sawInteractiveEvent = false
+
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
-            val isResumed = event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
-                @Suppress("DEPRECATION")
-                (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
-            if (isResumed && !event.packageName.isNullOrBlank()) {
-                latestPackage = event.packageName
+            val pkg = event.packageName
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (!pkg.isNullOrBlank() && pkg !in IGNORED_SYSTEM_PACKAGES) {
+                        if (pkg != latestPackage) {
+                            latestEventTimeMs = event.timeStamp
+                        }
+                        latestPackage = pkg
+                        sawInteractiveEvent = true
+                    }
+                }
+                UsageEvents.Event.USER_INTERACTION -> {
+                    if (!pkg.isNullOrBlank() && pkg !in IGNORED_SYSTEM_PACKAGES) {
+                        if (latestPackage == null) {
+                            latestPackage = pkg
+                            latestEventTimeMs = event.timeStamp
+                        } else if (pkg == latestPackage) {
+                            sawInteractiveEvent = true
+                        }
+                    }
+                }
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                UsageEvents.Event.KEYGUARD_SHOWN,
+                -> {
+                    latestPackage = null
+                    latestEventTimeMs = 0L
+                }
             }
         }
+
+        if (latestPackage == null) {
+            // Fallback for OEMs that prune older UsageEvents aggressively while an app stays open.
+            val recentStats = try {
+                usageStatsManager.queryUsageStats(
+                    UsageStatsManager.INTERVAL_BEST,
+                    nowMs - 10L * 60_000L,
+                    nowMs,
+                )
+            } catch (_: Exception) {
+                null
+            }
+            val recentTop = recentStats
+                ?.filter { !it.packageName.isNullOrBlank() && it.packageName !in IGNORED_SYSTEM_PACKAGES }
+                ?.maxByOrNull { it.lastTimeUsed }
+            if (recentTop != null && nowMs - recentTop.lastTimeUsed <= 2L * 60_000L) {
+                latestPackage = recentTop.packageName
+                latestEventTimeMs = recentTop.lastTimeUsed
+            }
+        } else if (sawInteractiveEvent && latestEventTimeMs == 0L) {
+            latestEventTimeMs = nowMs
+        }
+
+        lastDetectedForegroundPackage = latestPackage
+        lastDetectedForegroundEventMs = latestEventTimeMs
         return latestPackage
     }
 
+    private fun canonicalWatchedPackage(packageName: String): String? {
+        if (packageName !in effectiveWatchedPackages) return null
+        if (packageName in watchedPackages) return packageName
+        return PACKAGE_ALIAS_TO_CANONICAL[packageName]?.takeIf { it in watchedPackages }
+            ?: packageName
+    }
+
+    private fun expandWatchedPackageAliases(packages: Set<String>): Set<String> {
+        if (packages.isEmpty()) return emptySet()
+        val expanded = LinkedHashSet<String>(packages.size * 2)
+        for (pkg in packages) {
+            expanded.add(pkg)
+            CANONICAL_TO_PACKAGE_ALIASES[pkg]?.let { expanded.addAll(it) }
+        }
+        return expanded
+    }
+
     private fun removeBubbleView() {
-        val view = bubbleView ?: return
-        bubbleView = null
-        orbContainerView = null
-        pomodoroRingView = null
-        pomodoroPillView = null
-        bubbleParams = null
-        dueBadgeView = null
-        view.animate().cancel()
-        try {
-            windowManager.removeView(view)
-        } catch (_: Exception) {
+        runOnMainThread {
+            val view = bubbleView ?: return@runOnMainThread
+            bubbleView = null
+            orbContainerView = null
+            pomodoroRingView = null
+            pomodoroPillView = null
+            bubbleParams = null
+            dueBadgeView = null
+            view.animate().cancel()
+            try {
+                windowManager.removeView(view)
+            } catch (error: Exception) {
+                Log.w(TAG, "windowManager.removeView failed for bubbleView: ${error.message}")
+            }
         }
     }
 
     private fun removeQuizOverlay(clearPreviewIfIdle: Boolean) {
-        cancelPendingBubbleReturn()
-        val overlayRoot = quizOverlayView
-        val scrimView = quizScrimView
-        val shell = quizCardShellView
-        val contentColumn = quizContentView
-        val cardFace = quizCardFaceView
+        runOnMainThread {
+            cancelPendingBubbleReturn()
+            val overlayRoot = quizOverlayView
+            val scrimView = quizScrimView
+            val shell = quizCardShellView
+            val contentColumn = quizContentView
+            val cardFace = quizCardFaceView
 
-        quizOverlayView = null
-        quizScrimView = null
-        quizCardShellView = null
-        quizContentView = null
-        quizCardFaceView = null
-        clearQuizPomodoroFooterRefs()
-        isFlipping = false
-        isSwipingOut = false
-        isAnimatingOverlay = false
+            quizOverlayView = null
+            quizScrimView = null
+            quizCardShellView = null
+            quizContentView = null
+            quizCardFaceView = null
+            clearQuizPomodoroFooterRefs()
+            isFlipping = false
+            isSwipingOut = false
+            isAnimatingOverlay = false
 
-        cardFace?.animate()?.cancel()
-        contentColumn?.animate()?.cancel()
-        shell?.animate()?.cancel()
-        scrimView?.animate()?.cancel()
-        overlayRoot?.animate()?.cancel()
+            cardFace?.animate()?.cancel()
+            contentColumn?.animate()?.cancel()
+            shell?.animate()?.cancel()
+            scrimView?.animate()?.cancel()
+            overlayRoot?.animate()?.cancel()
 
-        if (overlayRoot != null) {
-            try {
-                windowManager.removeView(overlayRoot)
-            } catch (_: Exception) {
+            if (overlayRoot != null) {
+                try {
+                    windowManager.removeView(overlayRoot)
+                } catch (error: Exception) {
+                    Log.w(TAG, "windowManager.removeView failed for quizOverlayView: ${error.message}")
+                }
             }
-        }
-        val bubble = bubbleView
-        if (!isAppInForeground && bubble != null && bubble.visibility == View.INVISIBLE) {
-            bubble.animate().cancel()
-            bubble.visibility = View.VISIBLE
-            bubble.alpha = 1f
-            bubble.scaleX = 1f
-            bubble.scaleY = 1f
-        }
-        if (clearPreviewIfIdle && speechBubbleView == null && previewOverride && isAppInForeground) {
-            previewOverride = false
-            hideBubbleImmediately()
+            val bubble = bubbleView
+            if (bubbleEnabled && !isAppInForeground && bubble != null && bubble.visibility == View.INVISIBLE) {
+                bubble.animate().cancel()
+                bubble.visibility = View.VISIBLE
+                bubble.alpha = 1f
+                bubble.scaleX = 1f
+                bubble.scaleY = 1f
+            }
+            if (clearPreviewIfIdle && speechBubbleView == null &&
+                (!bubbleEnabled || (previewOverride && isAppInForeground))
+            ) {
+                previewOverride = false
+                hideBubbleImmediately()
+            }
         }
     }
 
@@ -2839,7 +3222,10 @@ class StudyBubbleService : Service() {
     }
 
     companion object {
+        private const val TAG = "OwliShield"
+
         const val ACTION_START = "com.example.owli.action.START_STUDY_BUBBLE"
+        const val ACTION_START_SHIELD = "com.example.owli.action.START_DOOMSCROLL_SHIELD"
         const val ACTION_STOP = "com.example.owli.action.STOP_STUDY_BUBBLE"
         const val ACTION_REFRESH_DATA = "com.example.owli.action.REFRESH_STUDY_BUBBLE"
         const val ACTION_TRIGGER_TEST_NUDGE = "com.example.owli.action.TRIGGER_TEST_NUDGE"
@@ -2849,15 +3235,50 @@ class StudyBubbleService : Service() {
 
         private const val NOTIFICATION_CHANNEL_ID = "owli_study_bubble_channel"
         private const val NOTIFICATION_ID = 4208
-        private const val SHIELD_POLL_INTERVAL_MS = 30_000L
-        private const val FOCUS_SHIELD_POLL_INTERVAL_MS = 10_000L
+        private const val SHIELD_POLL_INTERVAL_MS = 5_000L
+        private const val FOCUS_SHIELD_POLL_INTERVAL_MS = 5_000L
+        private const val FOREGROUND_EVENT_LOOKBACK_MS = 60L * 60_000L
         private const val SHIELD_COOLDOWN_MS = 15L * 60_000L
         private const val FOCUS_SHIELD_COOLDOWN_MS = 2L * 60_000L
         private const val FOCUS_GRACE_PERIOD_MS = 30_000L
         private const val POMODORO_TICK_INTERVAL_MS = 1_000L
         private const val DEFAULT_FOCUS_MINUTES = 25
         private const val BREAK_FINAL_WARNING_SEC = 60
-        private const val SPEECH_AUTO_DISMISS_MS = 10_000L
+        private const val SPEECH_AUTO_DISMISS_MS = 15_000L
+
+        private val IGNORED_SYSTEM_PACKAGES = setOf(
+            "com.android.systemui",
+            "android",
+        )
+
+        // Regional & Lite package aliases so selecting TikTok/Instagram/Facebook/X/YouTube
+        // works across Global and Southeast Asia Play Store variants.
+        private val CANONICAL_TO_PACKAGE_ALIASES: Map<String, List<String>> = mapOf(
+            "com.zhiliaoapp.musically" to listOf(
+                "com.ss.android.ugc.trill",
+                "com.zhiliaoapp.musically.go",
+                "com.ss.android.ugc.trill.go",
+                "com.ss.android.ugc.aweme",
+            ),
+            "com.instagram.android" to listOf(
+                "com.instagram.lite",
+            ),
+            "com.google.android.youtube" to listOf(
+                "com.google.android.apps.youtube.kids",
+            ),
+            "com.facebook.katana" to listOf(
+                "com.facebook.lite",
+                "com.facebook.wakizashi",
+            ),
+            "com.twitter.android" to listOf(
+                "com.twitter.android.lite",
+            ),
+        )
+
+        private val PACKAGE_ALIAS_TO_CANONICAL: Map<String, String> =
+            CANONICAL_TO_PACKAGE_ALIASES.entries
+                .flatMap { (canonical, aliases) -> aliases.map { alias -> alias to canonical } }
+                .toMap()
 
         private const val DEFAULT_SPEECH_NUDGE_MESSAGE =
             "Scrolling for a bit? Tap for 3 quick cards ✨"
@@ -2869,10 +3290,12 @@ class StudyBubbleService : Service() {
         const val PREFS_NAME = "owli_study_bubble_prefs"
         const val KEY_DUE_CARDS_JSON = "due_cards_json"
         const val KEY_STREAK_DAYS = "streak_days"
+        private const val KEY_BUBBLE_ENABLED = "bubble_enabled"
         private const val KEY_PENDING_RATINGS_JSON = "pending_ratings_json"
         private const val KEY_SHIELD_ENABLED = "shield_enabled"
         private const val KEY_SHIELD_PACKAGES = "shield_packages"
         private const val KEY_SHIELD_THRESHOLD_MINUTES = "shield_threshold_minutes"
+        private const val KEY_SHIELD_ARMED_AT_MS = "shield_armed_at_ms"
         private const val KEY_LAST_NUDGE_MS = "last_nudge_ms"
         private const val KEY_FOCUS_LAST_NUDGE_MS = "focus_last_nudge_ms"
         private const val KEY_POMODORO_ACTIVE = "pomodoro_active"
@@ -3001,6 +3424,23 @@ class StudyBubbleService : Service() {
             }
         }
 
+        fun saveBubbleEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_BUBBLE_ENABLED, enabled)
+                .apply()
+        }
+
+        fun isBubbleEnabled(context: Context): Boolean {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_BUBBLE_ENABLED, false)
+        }
+
+        fun isShieldEnabled(context: Context): Boolean {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SHIELD_ENABLED, false)
+        }
+
         fun saveShieldConfig(
             context: Context,
             enabled: Boolean,
@@ -3012,6 +3452,10 @@ class StudyBubbleService : Service() {
                 .putBoolean(KEY_SHIELD_ENABLED, enabled)
                 .putStringSet(KEY_SHIELD_PACKAGES, watchedPackages.toSet())
                 .putInt(KEY_SHIELD_THRESHOLD_MINUTES, thresholdMinutes.coerceIn(1, 180))
+                .putLong(KEY_SHIELD_ARMED_AT_MS, System.currentTimeMillis())
+                // Clear stale cooldowns whenever shield config changes so new settings take effect immediately.
+                .putLong(KEY_LAST_NUDGE_MS, 0L)
+                .putLong(KEY_FOCUS_LAST_NUDGE_MS, 0L)
                 .apply()
         }
 
