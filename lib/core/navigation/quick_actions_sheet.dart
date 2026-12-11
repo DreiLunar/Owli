@@ -1,4 +1,4 @@
-﻿import 'dart:math' as math;
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -12,12 +12,7 @@ import '../widgets/cosmic_motion.dart';
 import '../widgets/owli_mascot_badge.dart';
 
 /// MVP quick-creation destinations offered inside [QuickActionsSheet].
-enum QuickActionType {
-  newNote,
-  newDeck,
-  newSubject,
-  focusTimer,
-}
+enum QuickActionType { newNote, newDeck, newSubject, focusTimer }
 
 /// Outcome returned when [QuickActionsSheet] completes an action.
 sealed class QuickActionsSheetResult {
@@ -133,6 +128,7 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
   QuickActionType? _pressedAction;
 
   NoteItem? _selectedNote;
+  int? _selectedCardCount;
   bool _isNoteMenuOpen = false;
   bool _isGenerating = false;
   String? _generationError;
@@ -166,31 +162,41 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
 
     _entranceScale = TweenSequence<double>(<TweenSequenceItem<double>>[
       TweenSequenceItem<double>(
-        tween: Tween<double>(begin: 0.6, end: 1.12)
-            .chain(CurveTween(curve: Curves.easeOutBack)),
+        tween: Tween<double>(
+          begin: 0.6,
+          end: 1.12,
+        ).chain(CurveTween(curve: Curves.easeOutBack)),
         weight: 48,
       ),
       TweenSequenceItem<double>(
-        tween: Tween<double>(begin: 1.12, end: 1.0)
-            .chain(CurveTween(curve: Curves.easeOutCubic)),
+        tween: Tween<double>(
+          begin: 1.12,
+          end: 1.0,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)),
         weight: 52,
       ),
     ]).animate(_entranceActiveWindow);
 
     _bounceOffsetY = TweenSequence<double>(<TweenSequenceItem<double>>[
       TweenSequenceItem<double>(
-        tween: Tween<double>(begin: 0.0, end: -18.0)
-            .chain(CurveTween(curve: Curves.easeOutCubic)),
+        tween: Tween<double>(
+          begin: 0.0,
+          end: -18.0,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)),
         weight: 36,
       ),
       TweenSequenceItem<double>(
-        tween: Tween<double>(begin: -18.0, end: 3.0)
-            .chain(CurveTween(curve: Curves.easeInOutCubic)),
+        tween: Tween<double>(
+          begin: -18.0,
+          end: 3.0,
+        ).chain(CurveTween(curve: Curves.easeInOutCubic)),
         weight: 34,
       ),
       TweenSequenceItem<double>(
-        tween: Tween<double>(begin: 3.0, end: 0.0)
-            .chain(CurveTween(curve: Curves.easeOutBack)),
+        tween: Tween<double>(
+          begin: 3.0,
+          end: 0.0,
+        ).chain(CurveTween(curve: Curves.easeOutBack)),
         weight: 30,
       ),
     ]).animate(_entranceActiveWindow);
@@ -198,23 +204,31 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
     const double degToRad = math.pi / 180.0;
     _wiggleAngleRad = TweenSequence<double>(<TweenSequenceItem<double>>[
       TweenSequenceItem<double>(
-        tween: Tween<double>(begin: 0.0, end: -10.0 * degToRad)
-            .chain(CurveTween(curve: Curves.easeOutCubic)),
+        tween: Tween<double>(
+          begin: 0.0,
+          end: -10.0 * degToRad,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)),
         weight: 22,
       ),
       TweenSequenceItem<double>(
-        tween: Tween<double>(begin: -10.0 * degToRad, end: 8.0 * degToRad)
-            .chain(CurveTween(curve: Curves.easeInOutCubic)),
+        tween: Tween<double>(
+          begin: -10.0 * degToRad,
+          end: 8.0 * degToRad,
+        ).chain(CurveTween(curve: Curves.easeInOutCubic)),
         weight: 28,
       ),
       TweenSequenceItem<double>(
-        tween: Tween<double>(begin: 8.0 * degToRad, end: -4.0 * degToRad)
-            .chain(CurveTween(curve: Curves.easeInOutCubic)),
+        tween: Tween<double>(
+          begin: 8.0 * degToRad,
+          end: -4.0 * degToRad,
+        ).chain(CurveTween(curve: Curves.easeInOutCubic)),
         weight: 26,
       ),
       TweenSequenceItem<double>(
-        tween: Tween<double>(begin: -4.0 * degToRad, end: 0.0)
-            .chain(CurveTween(curve: Curves.easeOutBack)),
+        tween: Tween<double>(
+          begin: -4.0 * degToRad,
+          end: 0.0,
+        ).chain(CurveTween(curve: Curves.easeOutBack)),
         weight: 24,
       ),
     ]).animate(_entranceActiveWindow);
@@ -306,8 +320,8 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
     if (_isGenerating || widget.availableNotes.isEmpty) return;
 
     Rect? triggerRect;
-    final RenderObject? renderObject =
-        _noteSelectorKey.currentContext?.findRenderObject();
+    final RenderObject? renderObject = _noteSelectorKey.currentContext
+        ?.findRenderObject();
     if (renderObject is RenderBox && renderObject.hasSize) {
       final Offset topLeft = renderObject.localToGlobal(Offset.zero);
       triggerRect = topLeft & renderObject.size;
@@ -322,36 +336,38 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
         barrierLabel: 'Dismiss saved note picker',
         barrierColor: const Color(0xFF140933).withValues(alpha: 0.42),
         transitionDuration: const Duration(milliseconds: 220),
-        pageBuilder: (
-          BuildContext dialogContext,
-          Animation<double> animation,
-          Animation<double> secondaryAnimation,
-        ) {
-          return _SavedNotePickerMenuDialog(
-            notes: widget.availableNotes,
-            selectedNoteId: _selectedNote?.id,
-            triggerRect: triggerRect,
-          );
-        },
-        transitionBuilder: (
-          BuildContext dialogContext,
-          Animation<double> animation,
-          Animation<double> secondaryAnimation,
-          Widget child,
-        ) {
-          final Animation<double> curved = CurvedAnimation(
-            parent: animation,
-            curve: Curves.easeOutCubic,
-          );
-          return FadeTransition(
-            opacity: curved,
-            child: ScaleTransition(
-              scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
-              alignment: Alignment.bottomCenter,
-              child: child,
-            ),
-          );
-        },
+        pageBuilder:
+            (
+              BuildContext dialogContext,
+              Animation<double> animation,
+              Animation<double> secondaryAnimation,
+            ) {
+              return _SavedNotePickerMenuDialog(
+                notes: widget.availableNotes,
+                selectedNoteId: _selectedNote?.id,
+                triggerRect: triggerRect,
+              );
+            },
+        transitionBuilder:
+            (
+              BuildContext dialogContext,
+              Animation<double> animation,
+              Animation<double> secondaryAnimation,
+              Widget child,
+            ) {
+              final Animation<double> curved = CurvedAnimation(
+                parent: animation,
+                curve: Curves.easeOutCubic,
+              );
+              return FadeTransition(
+                opacity: curved,
+                child: ScaleTransition(
+                  scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+                  alignment: Alignment.bottomCenter,
+                  child: child,
+                ),
+              );
+            },
       );
     } finally {
       if (mounted) {
@@ -382,6 +398,7 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
             noteId: note.id,
             noteTitle: note.title,
             noteBody: note.body,
+            maxCards: _selectedCardCount,
           );
 
       if (!mounted) return;
@@ -438,10 +455,7 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
         : _entranceController;
 
     final Listenable auraRepaint = _ambientController != null
-        ? Listenable.merge(<Listenable>[
-            _ambientController!,
-            _flareAnimation,
-          ])
+        ? Listenable.merge(<Listenable>[_ambientController!, _flareAnimation])
         : _flareAnimation;
 
     final bool hasNotes = widget.availableNotes.isNotEmpty;
@@ -453,7 +467,7 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
       top: false,
       child: SingleChildScrollView(
         clipBehavior: Clip.none,
-        padding: const EdgeInsets.fromLTRB(18, 28, 18, 28),
+        padding: const EdgeInsets.fromLTRB(18, 20, 18, 20),
         child: Stack(
           alignment: Alignment.topCenter,
           clipBehavior: Clip.none,
@@ -594,7 +608,7 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
                               _select(context, QuickActionType.focusTimer),
                         ),
                         const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 12),
+                          padding: EdgeInsets.symmetric(vertical: 8),
                           child: Divider(
                             color: AppColors.lavenderBorder,
                             height: 1,
@@ -708,6 +722,89 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
                             ),
                           ),
                         ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: <Widget>[
+                            const Text(
+                              'Cards',
+                              style: TextStyle(
+                                color: AppColors.mutedPlum,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: FlashcardGeneratorService
+                                      .cardCountOptions
+                                      .map((int? option) {
+                                        final bool selected =
+                                            _selectedCardCount == option;
+                                        final String label = option == null
+                                            ? 'Auto'
+                                            : '$option';
+                                        return Padding(
+                                          padding: const EdgeInsets.only(
+                                            right: 6,
+                                          ),
+                                          child: Material(
+                                            color: selected
+                                                ? AppColors.cosmicViolet
+                                                : AppColors.softLavender,
+                                            shape: StadiumBorder(
+                                              side: BorderSide(
+                                                color: selected
+                                                    ? AppColors.cosmicViolet
+                                                    : AppColors.lavenderBorder,
+                                              ),
+                                            ),
+                                            clipBehavior: Clip.antiAlias,
+                                            child: InkWell(
+                                              key: ValueKey(
+                                                option == null
+                                                    ? 'ai_card_count_auto'
+                                                    : 'ai_card_count_$option',
+                                              ),
+                                              onTap: _isGenerating
+                                                  ? null
+                                                  : () {
+                                                      setState(() {
+                                                        _selectedCardCount =
+                                                            option;
+                                                        _generationError = null;
+                                                      });
+                                                    },
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 11,
+                                                      vertical: 5,
+                                                    ),
+                                                child: Text(
+                                                  label,
+                                                  style: TextStyle(
+                                                    color: selected
+                                                        ? Colors.white
+                                                        : AppColors.deepPlum,
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w700,
+                                                    height: 1.1,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      })
+                                      .toList(growable: false),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                         if (_generationError != null) ...<Widget>[
                           const SizedBox(height: 10),
                           Container(
@@ -749,7 +846,7 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
                             ),
                           ),
                         ],
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
                         FilledButton(
                           key: const ValueKey('ai_generate_flashcards_button'),
                           onPressed: (_selectedNote != null && !_isGenerating)
@@ -818,9 +915,9 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
                           key: const ValueKey('ai_study_tools_button'),
                           onPressed: _selectedNote == null || _isGenerating
                               ? null
-                              : () => Navigator.of(context).pop(
-                                  AiStudyRequestedResult(_selectedNote!),
-                                ),
+                              : () => Navigator.of(
+                                  context,
+                                ).pop(AiStudyRequestedResult(_selectedNote!)),
                           icon: const Icon(Icons.psychology_alt_outlined),
                           label: const Text('Summary, Quiz & Reviewer'),
                           style: OutlinedButton.styleFrom(
@@ -862,10 +959,8 @@ class _QuickActionsSheetState extends State<QuickActionsSheet>
                     animation: mascotMotion,
                     builder: (BuildContext context, Widget? child) {
                       final double ambientFloatY = _ambientController != null
-                          ? math.sin(
-                                _ambientController!.value * math.pi * 2,
-                              ) *
-                              3.2
+                          ? math.sin(_ambientController!.value * math.pi * 2) *
+                                3.2
                           : 0.0;
                       return Opacity(
                         opacity: _entranceOpacity.value.clamp(0.0, 1.0),
@@ -926,7 +1021,9 @@ class _SavedNotePickerMenuDialog extends StatelessWidget {
     final EdgeInsets safePadding = mq.padding;
 
     final double menuWidth = triggerRect != null
-        ? math.max(triggerRect!.width, 240.0).clamp(240.0, screenSize.width - 36)
+        ? math
+              .max(triggerRect!.width, 240.0)
+              .clamp(240.0, screenSize.width - 36)
         : (screenSize.width - 44).clamp(240.0, 360.0);
 
     final double maxMenuHeight = math.min(
@@ -1061,8 +1158,9 @@ class _SavedNotePickerMenuDialog extends StatelessWidget {
     );
     final double aboveTop = triggerRect!.top - estimatedHeight - 8.0;
     final double belowTop = triggerRect!.bottom + 8.0;
-    final double preferredTop =
-        aboveTop >= safePadding.top + 16.0 ? aboveTop : belowTop;
+    final double preferredTop = aboveTop >= safePadding.top + 16.0
+        ? aboveTop
+        : belowTop;
     final double maxTop = math.max(
       safePadding.top + 16.0,
       screenSize.height - safePadding.bottom - estimatedHeight - 16.0,
@@ -1070,13 +1168,7 @@ class _SavedNotePickerMenuDialog extends StatelessWidget {
     final double top = preferredTop.clamp(safePadding.top + 16.0, maxTop);
 
     return Stack(
-      children: <Widget>[
-        Positioned(
-          left: left,
-          top: top,
-          child: menuCard,
-        ),
-      ],
+      children: <Widget>[Positioned(left: left, top: top, child: menuCard)],
     );
   }
 }
@@ -1101,7 +1193,8 @@ class _QuickActionsCosmicAuraPainter extends CustomPainter {
 
     // 1. Glowing radial purple/gold aura halo behind Owli.
     final double haloRadius =
-        (size.shortestSide * 0.44) * (0.94 + (0.08 * pulse) + (0.12 * flareValue));
+        (size.shortestSide * 0.44) *
+        (0.94 + (0.08 * pulse) + (0.12 * flareValue));
     final double haloBoost = 1.0 + (0.48 * flareValue);
 
     final Paint haloPaint = Paint()
@@ -1170,7 +1263,8 @@ class _QuickActionsCosmicAuraPainter extends CustomPainter {
         center.dx + (orbitRadius * math.cos(angle)),
         center.dy + (orbitRadius * math.sin(angle)) + bob,
       );
-      final double arm = (5.0 + (i.isEven ? 1.2 : 0.4)) *
+      final double arm =
+          (5.0 + (i.isEven ? 1.2 : 0.4)) *
           twinkle *
           (1.0 + (0.24 * flareValue));
       final Color color = sparkleColors[i];

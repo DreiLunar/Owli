@@ -1,12 +1,12 @@
-﻿import 'package:flutter/widgets.dart';
+import 'package:flutter/widgets.dart';
 
 import '../../domain/services/flashcard_generator_service.dart';
 
 /// Deterministic offline flashcard generator used for local runs and tests.
 ///
 /// Extracts key concepts, definitions, and sentences from a note's title and
-/// body into 3–6 crisp Q&A [GeneratedFlashcardDraft] pairs with zero network
-/// dependencies.
+/// body into crisp Q&A [GeneratedFlashcardDraft] pairs scaled to the source
+/// note's length and requested card count, with zero network dependencies.
 class MockFlashcardGeneratorService implements FlashcardGeneratorService {
   const MockFlashcardGeneratorService({this.simulatedDelay});
 
@@ -31,14 +31,18 @@ class MockFlashcardGeneratorService implements FlashcardGeneratorService {
     required String noteTitle,
     required String noteBody,
     String? noteId,
-    int maxCards = 6,
+    int? maxCards,
   }) async {
     final Duration delay = _effectiveDelay;
     if (delay > Duration.zero) {
       await Future<void>.delayed(delay);
     }
 
-    final int limit = maxCards.clamp(1, 12);
+    final int limit =
+        (maxCards ?? FlashcardGeneratorService.defaultAutoMaxCards).clamp(
+          1,
+          FlashcardGeneratorService.maxAllowedCards,
+        );
     final String cleanTitle = noteTitle.trim().isEmpty
         ? 'Study Note'
         : noteTitle.trim();
@@ -76,12 +80,14 @@ class MockFlashcardGeneratorService implements FlashcardGeneratorService {
       }
     }
 
-    // Ensure at least 3 helpful study cards (or up to limit) even for brief notes.
+    // Extract additional keyword-grounded cards when an explicit count was
+    // requested or to ensure at least 3 helpful study cards for brief notes.
     final int targetMin = limit < 3 ? limit : 3;
-    if (drafts.length < targetMin) {
+    final int keywordGoal = maxCards != null ? limit : targetMin;
+    if (drafts.length < keywordGoal) {
       final List<String> keywords = _extractKeywords(cleanTitle, cleanBody);
       for (final String keyword in keywords) {
-        if (drafts.length >= targetMin) break;
+        if (drafts.length >= keywordGoal) break;
         addDraft(
           'How does "$keyword" relate to $cleanTitle?',
           _sentenceContaining(segments, keyword) ?? cleanBody,
@@ -90,17 +96,11 @@ class MockFlashcardGeneratorService implements FlashcardGeneratorService {
     }
 
     if (drafts.length < targetMin) {
-      addDraft(
-        'What is the core takeaway of $cleanTitle?',
-        cleanBody,
-      );
+      addDraft('What is the core takeaway of $cleanTitle?', cleanBody);
     }
 
     if (drafts.length < targetMin) {
-      addDraft(
-        'Summarize $cleanTitle in your own words.',
-        segments.first,
-      );
+      addDraft('Summarize $cleanTitle in your own words.', segments.first);
     }
 
     if (drafts.length < targetMin) {
@@ -237,8 +237,9 @@ class MockFlashcardGeneratorService implements FlashcardGeneratorService {
     final List<String> candidates = <String>[];
     final Set<String> seen = <String>{};
 
-    for (final RegExpMatch match
-        in RegExp(r'[A-Za-z][A-Za-z0-9\-]{3,}').allMatches(text)) {
+    for (final RegExpMatch match in RegExp(
+      r'[A-Za-z][A-Za-z0-9\-]{3,}',
+    ).allMatches(text)) {
       final String word = match.group(0)!;
       final String lower = word.toLowerCase();
       if (stopWords.contains(lower) || titleWords.contains(lower)) continue;

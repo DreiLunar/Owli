@@ -18,7 +18,7 @@ class FallbackFlashcardGeneratorService implements FlashcardGeneratorService {
     required String noteTitle,
     required String noteBody,
     String? noteId,
-    int maxCards = 6,
+    int? maxCards,
   }) async {
     try {
       return await _remote.generateFromNote(

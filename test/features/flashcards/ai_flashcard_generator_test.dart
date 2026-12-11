@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -19,21 +19,23 @@ class _SpyFlashcardGeneratorService implements FlashcardGeneratorService {
     this.failAttempts = 0,
     this.completer,
     List<GeneratedFlashcardDraft>? drafts,
-  }) : _drafts = drafts ??
-            const <GeneratedFlashcardDraft>[
-              GeneratedFlashcardDraft(
-                front: 'How does a DFA process input?',
-                back: 'It reads one symbol at a time using a transition function.',
-              ),
-              GeneratedFlashcardDraft(
-                front: 'What determines the next state in a DFA?',
-                back: 'The current state and the input symbol.',
-              ),
-              GeneratedFlashcardDraft(
-                front: 'Can a DFA have multiple transitions per symbol?',
-                back: 'No, each state has exactly one transition per symbol.',
-              ),
-            ];
+  }) : _drafts =
+           drafts ??
+           const <GeneratedFlashcardDraft>[
+             GeneratedFlashcardDraft(
+               front: 'How does a DFA process input?',
+               back:
+                   'It reads one symbol at a time using a transition function.',
+             ),
+             GeneratedFlashcardDraft(
+               front: 'What determines the next state in a DFA?',
+               back: 'The current state and the input symbol.',
+             ),
+             GeneratedFlashcardDraft(
+               front: 'Can a DFA have multiple transitions per symbol?',
+               back: 'No, each state has exactly one transition per symbol.',
+             ),
+           ];
 
   int failAttempts;
   Completer<List<GeneratedFlashcardDraft>>? completer;
@@ -42,17 +44,19 @@ class _SpyFlashcardGeneratorService implements FlashcardGeneratorService {
   int callCount = 0;
   String? lastNoteTitle;
   String? lastNoteBody;
+  int? lastMaxCards;
 
   @override
   Future<List<GeneratedFlashcardDraft>> generateFromNote({
     required String noteTitle,
     required String noteBody,
     String? noteId,
-    int maxCards = 6,
+    int? maxCards,
   }) async {
     callCount++;
     lastNoteTitle = noteTitle;
     lastNoteBody = noteBody;
+    lastMaxCards = maxCards;
 
     if (completer != null) {
       return completer!.future;
@@ -88,6 +92,35 @@ void main() {
           expect(draft.front.trim(), isNotEmpty);
           expect(draft.back.trim(), isNotEmpty);
         }
+      },
+    );
+
+    testWidgets(
+      'scales beyond 6 cards on rich notes in Auto mode and respects explicit higher maxCards',
+      (WidgetTester tester) async {
+        const MockFlashcardGeneratorService service =
+            MockFlashcardGeneratorService();
+
+        final String richNoteBody = List<String>.generate(
+          16,
+          (int index) =>
+              'Concept ${index + 1}: explains fundamental mechanism #${index + 1} in cell biology.',
+        ).join('\n');
+
+        final List<GeneratedFlashcardDraft> autoDrafts = await service
+            .generateFromNote(
+              noteTitle: 'Cell Biology Comprehensive Notes',
+              noteBody: richNoteBody,
+            );
+        expect(autoDrafts.length, 16);
+
+        final List<GeneratedFlashcardDraft> cappedDrafts = await service
+            .generateFromNote(
+              noteTitle: 'Cell Biology Comprehensive Notes',
+              noteBody: richNoteBody,
+              maxCards: 15,
+            );
+        expect(cappedDrafts.length, 15);
       },
     );
   });
@@ -148,6 +181,7 @@ void main() {
 
         expect(generator.callCount, 1);
         expect(generator.lastNoteTitle, 'DFA Introduction');
+        expect(generator.lastMaxCards, isNull);
         expect(find.text('Owli is reading your note...'), findsOneWidget);
 
         // Resolve generation and verify navigation to ReviewGeneratedCardsScreen.
@@ -378,19 +412,78 @@ void main() {
         expect(generatedResult, isNull);
 
         // Retry succeeds without re-selecting the note.
+        final Finder retryButton = find.byKey(
+          const ValueKey('ai_generate_flashcards_button'),
+        );
+        await tester.ensureVisible(retryButton);
+        await tester.tap(retryButton);
+        await tester.pumpAndSettle();
+
+        expect(generator.callCount, 2);
+        expect(find.byKey(const ValueKey('ai_generation_error')), findsNothing);
+        expect(generatedResult, isNotNull);
+        expect(generatedResult!.sourceNote.id, 'note-bio');
+        expect(generatedResult!.drafts, hasLength(3));
+      },
+    );
+
+    testWidgets(
+      'selecting an explicit card count chip (15) passes maxCards: 15 to generator',
+      (WidgetTester tester) async {
+        final _SpyFlashcardGeneratorService generator =
+            _SpyFlashcardGeneratorService();
+        GeneratedFlashcardsResult? generatedResult;
+
+        final List<NoteItem> notes = <NoteItem>[
+          NoteItem(
+            id: 'note-os',
+            subjectId: 'cs',
+            title: 'Operating Systems',
+            body: 'Processes, threads, scheduling, paging, and deadlocks.',
+            updatedAt: DateTime(2026, 1, 1),
+          ),
+        ];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: Center(
+                child: QuickActionsSheet(
+                  availableNotes: notes,
+                  generatorService: generator,
+                  onFlashcardsGenerated: (GeneratedFlashcardsResult result) {
+                    generatedResult = result;
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('ai_note_selector')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('ai_note_option_note-os')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('ai_card_count_auto')),
+          findsOneWidget,
+        );
+        final Finder chip15 = find.byKey(const ValueKey('ai_card_count_15'));
+        await tester.ensureVisible(chip15);
+        await tester.tap(chip15);
+        await tester.pumpAndSettle();
+
         await tester.tap(
           find.byKey(const ValueKey('ai_generate_flashcards_button')),
         );
         await tester.pumpAndSettle();
 
-        expect(generator.callCount, 2);
-        expect(
-          find.byKey(const ValueKey('ai_generation_error')),
-          findsNothing,
-        );
+        expect(generator.callCount, 1);
+        expect(generator.lastMaxCards, 15);
         expect(generatedResult, isNotNull);
-        expect(generatedResult!.sourceNote.id, 'note-bio');
-        expect(generatedResult!.drafts, hasLength(3));
       },
     );
 
@@ -458,7 +551,11 @@ void main() {
 
         // Settled back to neutral after entrance.
         expect(
-          tester.widget<Transform>(translateFinder).transform.getTranslation().y,
+          tester
+              .widget<Transform>(translateFinder)
+              .transform
+              .getTranslation()
+              .y,
           closeTo(0.0, 0.01),
         );
         expect(
@@ -480,7 +577,11 @@ void main() {
         await tester.pump(const Duration(milliseconds: 90));
 
         expect(
-          tester.widget<Transform>(translateFinder).transform.getTranslation().y,
+          tester
+              .widget<Transform>(translateFinder)
+              .transform
+              .getTranslation()
+              .y,
           lessThan(-2.0),
         );
         expect(
@@ -491,7 +592,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('3 cards ready'), findsOneWidget);
         expect(
-          tester.widget<Transform>(translateFinder).transform.getTranslation().y,
+          tester
+              .widget<Transform>(translateFinder)
+              .transform
+              .getTranslation()
+              .y,
           closeTo(0.0, 0.01),
         );
 

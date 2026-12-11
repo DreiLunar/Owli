@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -21,12 +21,12 @@ String deriveProcessTextTitle(String text) {
   final String collapsed = text.replaceAll(RegExp(r'\s+'), ' ').trim();
   if (collapsed.isEmpty) return 'Captured Note';
 
-  final String firstClause = collapsed
-      .split(RegExp(r'[.!?\n;:]'))
-      .first
-      .trim();
+  final String firstClause = collapsed.split(RegExp(r'[.!?\n;:]')).first.trim();
   final String candidate = firstClause.length >= 4 ? firstClause : collapsed;
-  final List<String> words = candidate.split(' ').where((w) => w.isNotEmpty).toList();
+  final List<String> words = candidate
+      .split(' ')
+      .where((w) => w.isNotEmpty)
+      .toList();
   String shortened = words.take(6).join(' ');
   if (shortened.length > 42) {
     shortened = '${shortened.substring(0, 39).trimRight()}...';
@@ -284,11 +284,7 @@ class _ProcessTextFlashcardSheetState extends State<ProcessTextFlashcardSheet> {
     final NoteItem tempNote = _buildTempNote();
     try {
       final List<GeneratedFlashcardDraft> drafts = await _generatorService
-          .generateFromNote(
-            noteTitle: tempNote.title,
-            noteBody: tempNote.body,
-            maxCards: 6,
-          );
+          .generateFromNote(noteTitle: tempNote.title, noteBody: tempNote.body);
       if (!mounted) return;
       if (drafts.isEmpty) {
         setState(() {
@@ -298,10 +294,7 @@ class _ProcessTextFlashcardSheetState extends State<ProcessTextFlashcardSheet> {
         return;
       }
       Navigator.of(context).pop<ProcessTextCaptureResult>(
-        ProcessTextGenerateAiCardsResult(
-          sourceNote: tempNote,
-          drafts: drafts,
-        ),
+        ProcessTextGenerateAiCardsResult(sourceNote: tempNote, drafts: drafts),
       );
     } catch (error) {
       if (!mounted) return;
@@ -455,10 +448,7 @@ class _ProcessTextFlashcardSheetState extends State<ProcessTextFlashcardSheet> {
                                   'CAPTURED EXCERPT',
                                   style: AppTypography.label(
                                     color: AppColors.primaryPurple,
-                                  ).copyWith(
-                                    fontSize: 11,
-                                    letterSpacing: 0.6,
-                                  ),
+                                  ).copyWith(fontSize: 11, letterSpacing: 0.6),
                                 ),
                                 const Spacer(),
                                 Text(
@@ -742,9 +732,7 @@ class _ProcessTextFlashcardSheetState extends State<ProcessTextFlashcardSheet> {
                                       size: 18,
                                     ),
                               label: Text(
-                                _isSavingCard
-                                    ? 'Saving...'
-                                    : 'Save Flashcard',
+                                _isSavingCard ? 'Saving...' : 'Save Flashcard',
                                 style: const TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w700,
@@ -773,8 +761,7 @@ class _ProcessTextFlashcardSheetState extends State<ProcessTextFlashcardSheet> {
                         icon: Icons.psychology_rounded,
                         tone: CosmicBadgeTone.aqua,
                         title: 'Study with Owli AI',
-                        subtitle:
-                            'Summarize, quiz, or build a reviewer from this text',
+                        subtitle: 'Summarize, quiz, or build a reviewer from this text',
                         onTap: _isBusy ? null : _studyWithOwliAi,
                       ),
                     ],
@@ -782,10 +769,7 @@ class _ProcessTextFlashcardSheetState extends State<ProcessTextFlashcardSheet> {
                 ),
               ),
             ),
-            Positioned(
-              top: 0,
-              child: OwliMascotBadge.modal(),
-            ),
+            Positioned(top: 0, child: OwliMascotBadge.modal()),
           ],
         ),
       ),
