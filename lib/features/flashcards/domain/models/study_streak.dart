@@ -2,6 +2,8 @@ class StudyStreak {
   final int currentDays;
   final int longestDays;
   final int totalStudyDays;
+  final int todayCardsReviewed;
+  final int todayFocusMinutes;
   final int weeklyCardsReviewed;
   final int weeklyFocusMinutes;
   final int totalCardsReviewed;
@@ -11,6 +13,8 @@ class StudyStreak {
     required this.currentDays,
     required this.longestDays,
     required this.totalStudyDays,
+    this.todayCardsReviewed = 0,
+    this.todayFocusMinutes = 0,
     this.weeklyCardsReviewed = 0,
     this.weeklyFocusMinutes = 0,
     this.totalCardsReviewed = 0,
@@ -61,19 +65,24 @@ class StudyStreak {
       currentDate.month,
       currentDate.day,
     );
-    if (!days.contains(key(cursor))) cursor = cursor.subtract(const Duration(days: 1));
+    if (!days.contains(key(cursor))) {
+      cursor = cursor.subtract(const Duration(days: 1));
+    }
     while (days.contains(key(cursor))) {
       current++;
       cursor = cursor.subtract(const Duration(days: 1));
     }
 
-    final List<DateTime> sorted = days
-        .map((String value) => DateTime.tryParse(
-              '${value.substring(0, 4)}-${value.substring(4, 6)}-${value.substring(6, 8)}T00:00:00Z',
-            ))
-        .whereType<DateTime>()
-        .toList()
-      ..sort();
+    final List<DateTime> sorted =
+        days
+            .map(
+              (String value) => DateTime.tryParse(
+                '${value.substring(0, 4)}-${value.substring(4, 6)}-${value.substring(6, 8)}T00:00:00Z',
+              ),
+            )
+            .whereType<DateTime>()
+            .toList()
+          ..sort();
     int longest = 0;
     int run = 0;
     DateTime? previous;
@@ -98,6 +107,9 @@ class StudyStreak {
       currentDate.month,
       currentDate.day,
     );
+    final String todayKey = key(today);
+    final int todayCards = totals[todayKey]?['cardsReviewed'] ?? 0;
+    final int todayMinutes = totals[todayKey]?['focusMinutes'] ?? 0;
     final DateTime monday = today.subtract(Duration(days: today.weekday - 1));
     int weeklyCards = 0;
     int weeklyMinutes = 0;
@@ -105,7 +117,9 @@ class StudyStreak {
       final DateTime? date = DateTime.tryParse(
         '${entry.key.substring(0, 4)}-${entry.key.substring(4, 6)}-${entry.key.substring(6, 8)}',
       );
-      if (date == null || date.isBefore(monday) || date.isAfter(today)) continue;
+      if (date == null || date.isBefore(monday) || date.isAfter(today)) {
+        continue;
+      }
       weeklyCards += entry.value['cardsReviewed'] ?? 0;
       weeklyMinutes += entry.value['focusMinutes'] ?? 0;
     }
@@ -114,6 +128,8 @@ class StudyStreak {
       currentDays: current,
       longestDays: longest,
       totalStudyDays: days.length,
+      todayCardsReviewed: todayCards,
+      todayFocusMinutes: todayMinutes,
       weeklyCardsReviewed: weeklyCards,
       weeklyFocusMinutes: weeklyMinutes,
       totalCardsReviewed: totalCards,

@@ -159,7 +159,7 @@ service cloud.firestore {
 
         allow read: if signedIn()
           && request.auth.uid == userId
-          && resource.data.userId == userId;
+          && (resource == null || resource.data.userId == userId);
 
         allow create: if signedIn()
           && request.auth.uid == userId

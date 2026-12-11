@@ -26,11 +26,13 @@ class DeckLibraryScreen extends StatefulWidget {
   final String? subjectId;
   final Widget Function(BuildContext, Deck)? detailsBuilder;
   final VoidCallback? onOpenStudyTools;
+  final VoidCallback? onDataChanged;
   final bool showBackground;
 
   const DeckLibraryScreen({
     super.key,
     this.onOpenStudyTools,
+    this.onDataChanged,
     this.showBackground = true,
   }) : repository = null,
        subjectId = null,
@@ -42,6 +44,7 @@ class DeckLibraryScreen extends StatefulWidget {
     required String this.subjectId,
     this.detailsBuilder,
     this.onOpenStudyTools,
+    this.onDataChanged,
     this.showBackground = true,
   });
 
@@ -86,6 +89,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
         (_, Deck deck) => DeckDetailsScreen.withRepository(
           deck: deck,
           repository: _repository,
+          onProgressChanged: widget.onDataChanged,
         );
 
     _loadDecks();
@@ -198,6 +202,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
 
       // Reload only after confirmed creation.
       await _loadDecks();
+      widget.onDataChanged?.call();
     } finally {
       if (mounted) {
         setState(() {
@@ -264,6 +269,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
       await _repository.importSharedDeck(code: code, subjectId: _subjectId);
       if (!mounted) return;
       await _loadDecks();
+      widget.onDataChanged?.call();
       if (mounted) {
         showCosmicSnackBar(context, 'Shared deck imported successfully.');
       }
@@ -322,6 +328,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
       setState(() => _searchQuery = '');
       showCosmicSnackBar(context, 'CSV flashcard deck imported successfully!');
       await _loadDecks();
+      widget.onDataChanged?.call();
     } catch (_) {
       if (mounted) {
         showCosmicSnackBar(
@@ -354,6 +361,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
         deck,
         deck.copyWith(isArchived: archived, updatedAt: DateTime.now()),
       );
+      widget.onDataChanged?.call();
     } catch (_) {
       if (mounted) {
         showCosmicSnackBar(
@@ -384,6 +392,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
           updatedAt: DateTime.now(),
         ),
       );
+      widget.onDataChanged?.call();
     } catch (_) {
       if (mounted) {
         showCosmicSnackBar(
@@ -408,6 +417,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
           updatedAt: DateTime.now(),
         ),
       );
+      widget.onDataChanged?.call();
     } catch (_) {
       if (mounted) {
         showCosmicSnackBar(
@@ -432,6 +442,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
         _decks = _decks.where((Deck item) => item.id != deck.id).toList();
         _cardCounts = Map<String, int>.of(_cardCounts)..remove(deck.id);
         setState(() {});
+        widget.onDataChanged?.call();
       }
     } catch (_) {
       if (mounted) {
@@ -466,6 +477,7 @@ class DeckLibraryScreenState extends State<DeckLibraryScreen> {
 
       // Refresh after any changes in Deck Details.
       await _loadDecks();
+      widget.onDataChanged?.call();
     } finally {
       if (mounted) {
         setState(() {

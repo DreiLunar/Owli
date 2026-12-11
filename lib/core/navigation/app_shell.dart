@@ -6,12 +6,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../features/account/presentation/screens/account_screen.dart';
 import '../../features/auth/data/auth_repository.dart';
+import '../../features/decks/data/deck_repository.dart';
 import '../../features/flashcards/data/repositories/mock_study_repository.dart';
 import '../../features/flashcards/data/services/local_ai_study_service.dart';
 import '../../features/flashcards/data/services/process_text_capture_service.dart';
 import '../../features/flashcards/data/services/study_bubble_service.dart';
+import '../../features/flashcards/domain/models/deck.dart';
+import '../../features/flashcards/domain/models/flashcard.dart';
 import '../../features/flashcards/domain/models/study_goal.dart';
-import '../../features/flashcards/domain/models/study_insights.dart';
 import '../../features/flashcards/domain/models/study_progress.dart';
 import '../../features/flashcards/domain/models/study_streak.dart';
 import '../../features/flashcards/domain/repositories/study_repository.dart';
@@ -78,6 +80,11 @@ class _AppShellState extends State<AppShell>
   bool _isQuickActionsOpen = false;
   bool _isProcessTextSheetOpen = false;
   StreamSubscription<String>? _processTextSubscription;
+  StreamSubscription<Object?>? _decksSubscription;
+  StreamSubscription<Object?>? _progressSubscription;
+  StreamSubscription<Object?>? _studyDaysSubscription;
+  Timer? _dashboardSyncDebounce;
+  int _dashboardLoadGeneration = 0;
   int _notesCount = 0;
   int _decksCount = 0;
   int _learnedCount = 0;
@@ -112,6 +119,7 @@ class _AppShellState extends State<AppShell>
     }
     _lastTimerCompletionVersion = timer.completionVersion;
     timer.addListener(_handleTimerControllerChanged);
+    _subscribeDashboardStreams();
     _loadDashboardData();
     _tabController =
         AnimationController(
@@ -138,6 +146,9 @@ class _AppShellState extends State<AppShell>
     );
     unawaited(OwliSoundService.instance.loadPreference());
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (widget.studyRepository == null) {
+        _loadDashboardData();
+      }
       _checkInitialProcessText();
       _flushOverlayRatings();
       _reconcileOverlayPomodoro();
@@ -157,12 +168,69 @@ class _AppShellState extends State<AppShell>
           widget.studyRepository,
         );
       }
+      unawaited(_stopDashboardSyncing());
+      _subscribeDashboardStreams();
+      _loadDashboardData();
     }
+  }
+
+  void _subscribeDashboardStreams() {
+    final StudyRepository? repository = widget.studyRepository;
+    final DeckRepository? deckRepository = repository is DeckRepository
+        ? repository as DeckRepository
+        : null;
+    if (deckRepository == null) return;
+
+    void onRemoteUpdate(Object? _) {
+      if (!mounted) return;
+      _scheduleDashboardRefresh();
+    }
+
+    try {
+      _decksSubscription = deckRepository.watchMyDecks().listen(
+        onRemoteUpdate,
+        onError: (_) {},
+      );
+      _progressSubscription = deckRepository.watchMyProgress().listen(
+        onRemoteUpdate,
+        onError: (_) {},
+      );
+      _studyDaysSubscription = deckRepository.watchMyStudyDays().listen(
+        onRemoteUpdate,
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Non-fatal; explicit lifecycle and navigation refreshes remain active.
+    }
+  }
+
+  void _scheduleDashboardRefresh() {
+    _dashboardSyncDebounce?.cancel();
+    _dashboardSyncDebounce = Timer(const Duration(milliseconds: 150), () {
+      if (mounted) {
+        unawaited(_loadDashboardData());
+      }
+    });
+  }
+
+  Future<void> _stopDashboardSyncing() async {
+    _dashboardSyncDebounce?.cancel();
+    _dashboardSyncDebounce = null;
+    await _decksSubscription?.cancel();
+    _decksSubscription = null;
+    await _progressSubscription?.cancel();
+    _progressSubscription = null;
+    await _studyDaysSubscription?.cancel();
+    _studyDaysSubscription = null;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _dashboardSyncDebounce?.cancel();
+    _decksSubscription?.cancel();
+    _progressSubscription?.cancel();
+    _studyDaysSubscription?.cancel();
     _processTextSubscription?.cancel();
     PomodoroTimerController.instance.removeListener(
       _handleTimerControllerChanged,
@@ -179,6 +247,7 @@ class _AppShellState extends State<AppShell>
     if (state == AppLifecycleState.resumed) {
       _flushOverlayRatings();
       _reconcileOverlayPomodoro();
+      _loadDashboardData();
     }
   }
 
@@ -223,6 +292,7 @@ class _AppShellState extends State<AppShell>
   }
 
   Future<void> _signOut() async {
+    await _stopDashboardSyncing();
     await _notesKey.currentState?.stopSyncing();
     PomodoroTimerController.instance.reset();
     if (widget.onSignOut != null) {
@@ -345,60 +415,37 @@ class _AppShellState extends State<AppShell>
     }
   }
 
+  String _localDayKey(DateTime date) {
+    final DateTime local = date.toLocal();
+    return '${local.year.toString().padLeft(4, '0')}'
+        '${local.month.toString().padLeft(2, '0')}'
+        '${local.day.toString().padLeft(2, '0')}';
+  }
+
   Future<void> _loadDashboardData() async {
-    final repository = widget.studyRepository;
-    final notesRepository = widget.notesRepository;
+    final StudyRepository? repository =
+        widget.studyRepository ?? _deckLibraryKey.currentState?.repository;
+    final NotesRepository? notesRepository = widget.notesRepository;
     if (repository == null && notesRepository == null) return;
 
-    try {
-      List<NoteItem> notes = const <NoteItem>[];
-      Map<String, String> subjectNames = const <String, String>{};
-      if (notesRepository != null) {
-        notes = await notesRepository.fetchNotes();
-        final subjects = await notesRepository.fetchSubjects();
-        subjectNames = {
-          for (final subject in subjects) subject.id: subject.name,
-        };
-      }
+    final int loadId = ++_dashboardLoadGeneration;
 
-      if (repository != null) {
-        final decks = await repository.fetchDecks();
-        final visibleDecks = decks
-            .where((deck) => !deck.isInTrash)
-            .toList(growable: false);
-        final activeDecks = visibleDecks
-            .where((deck) => !deck.isArchived)
-            .toList(growable: false);
-        final cardGroups = await Future.wait(
-          visibleDecks.map(
-            (deck) => repository.fetchFlashcards(deckId: deck.id),
-          ),
-        );
-        final progressGroups = await Future.wait(
-          visibleDecks.map((deck) => repository.fetchProgress(deckId: deck.id)),
-        );
-        final StudyStreak streak = await repository.fetchStudyStreak();
-        final StudyGoal goal = await repository.fetchStudyGoal();
-        final StudyInsights insights = await repository.fetchStudyInsights();
-        if (!mounted) return;
+    // 1. Notes & subjects (isolated so a notes read error never blocks study
+    // progress on the Home Dashboard).
+    if (notesRepository != null) {
+      try {
+        final List<NoteItem> notes = await notesRepository.fetchNotes();
+        final List<SubjectItem> subjects = await notesRepository
+            .fetchSubjects();
+        if (!mounted || loadId != _dashboardLoadGeneration) return;
 
-        final Map<String, int> cardCountByDeckId = <String, int>{
-          for (int i = 0; i < visibleDecks.length; i++)
-            visibleDecks[i].id: cardGroups[i].length,
+        final Map<String, String> subjectNames = <String, String>{
+          for (final SubjectItem subject in subjects) subject.id: subject.name,
         };
-        final firstActiveDeck = activeDecks.isEmpty ? null : activeDecks.first;
-        final totalCards = cardGroups.fold<int>(
-          0,
-          (sum, cards) => sum + cards.length,
-        );
-        final learned = progressGroups
-            .expand((records) => records)
-            .where((record) => record.lastResult == StudyResult.gotIt)
-            .length;
-        final recentNotes = notes
+        final List<HomeRecentNote> recentNotes = notes
             .take(2)
             .map(
-              (note) => HomeRecentNote(
+              (NoteItem note) => HomeRecentNote(
                 title: note.title,
                 subject: subjectNames[note.subjectId] ?? 'Subject',
                 editedLabel: 'Edited ${note.formattedLastEdited()}',
@@ -406,57 +453,142 @@ class _AppShellState extends State<AppShell>
             )
             .toList(growable: false);
 
-        final DateTime now = DateTime.now();
-        final String todayKey =
-            '${now.year.toString().padLeft(4, '0')}'
-            '${now.month.toString().padLeft(2, '0')}'
-            '${now.day.toString().padLeft(2, '0')}';
-        int todayFocus = 0;
-        for (final StudyDayInsight day in insights.recentActivity) {
-          if (day.dayKey == todayKey) {
-            todayFocus += day.focusMinutes;
-          }
-        }
-
-        setState(() {
-          if (notesRepository != null) {
-            _notesCount = notes.length;
-            _recentNotes = recentNotes;
-          }
-          _decksCount = visibleDecks.length;
-          _learnedCount = learned;
-          _totalCardsCount = totalCards;
-          _activeDeckTitle = firstActiveDeck?.title ?? 'No decks yet';
-          _activeDeckCardCount = firstActiveDeck == null
-              ? 0
-              : (cardCountByDeckId[firstActiveDeck.id] ?? 0);
-          _streakDays = streak.currentDays;
-          _todayFocusMinutes = todayFocus;
-          _weeklyFocusMinutes = streak.weeklyFocusMinutes;
-          _weeklyFocusGoalMinutes = goal.weeklyFocusMinuteTarget;
-        });
-        unawaited(
-          StudyBubbleService.instance.syncHomeWidget(repository: repository),
-        );
-      } else if (mounted && notesRepository != null) {
-        final recentNotes = notes
-            .take(2)
-            .map(
-              (note) => HomeRecentNote(
-                title: note.title,
-                subject: subjectNames[note.subjectId] ?? 'Subject',
-                editedLabel: 'Edited ${note.formattedLastEdited()}',
-              ),
-            )
-            .toList(growable: false);
         setState(() {
           _notesCount = notes.length;
           _recentNotes = recentNotes;
         });
+      } catch (_) {
+        // Keep previously loaded notes stats if a notes read fails.
+      }
+    }
+
+    if (repository == null) return;
+
+    // 2. Primary flashcard study metrics: decks, total cards, mastered count,
+    // and active deck. Always committed independently of streak/goal queries.
+    List<StudyProgress> allValidProgress = const <StudyProgress>[];
+    try {
+      final List<Deck> decks = await repository.fetchDecks();
+      final List<Deck> visibleDecks = decks
+          .where((Deck deck) => !deck.isInTrash)
+          .toList(growable: false);
+      final List<Deck> activeDecks = visibleDecks
+          .where((Deck deck) => !deck.isArchived)
+          .toList(growable: false);
+      final List<List<Flashcard>> cardGroups = await Future.wait(
+        visibleDecks.map(
+          (Deck deck) => repository.fetchFlashcards(deckId: deck.id),
+        ),
+      );
+      final List<List<StudyProgress>> progressGroups = await Future.wait(
+        visibleDecks.map(
+          (Deck deck) => repository.fetchProgress(deckId: deck.id),
+        ),
+      );
+      if (!mounted || loadId != _dashboardLoadGeneration) return;
+
+      final Map<String, int> cardCountByDeckId = <String, int>{};
+      final Map<String, DateTime> lastStudiedByDeckId = <String, DateTime>{};
+      final List<StudyProgress> validProgress = <StudyProgress>[];
+      int totalCards = 0;
+      int learned = 0;
+
+      for (int i = 0; i < visibleDecks.length; i++) {
+        final Deck deck = visibleDecks[i];
+        final List<Flashcard> cards = cardGroups[i];
+        cardCountByDeckId[deck.id] = cards.length;
+        totalCards += cards.length;
+
+        final Set<String> cardIds = cards
+            .map((Flashcard card) => card.id)
+            .toSet();
+        for (final StudyProgress record in progressGroups[i]) {
+          if (!cardIds.contains(record.cardId)) continue;
+          validProgress.add(record);
+          if (record.lastResult == StudyResult.gotIt) {
+            learned++;
+          }
+          final DateTime? previous = lastStudiedByDeckId[deck.id];
+          if (previous == null || record.lastReviewedAt.isAfter(previous)) {
+            lastStudiedByDeckId[deck.id] = record.lastReviewedAt;
+          }
+        }
+      }
+
+      allValidProgress = validProgress;
+
+      Deck? featuredDeck = activeDecks.isEmpty ? null : activeDecks.first;
+      DateTime? latestReviewedAt;
+      for (final Deck deck in activeDecks) {
+        final DateTime? reviewedAt = lastStudiedByDeckId[deck.id];
+        if (reviewedAt != null &&
+            (latestReviewedAt == null ||
+                reviewedAt.isAfter(latestReviewedAt))) {
+          latestReviewedAt = reviewedAt;
+          featuredDeck = deck;
+        }
+      }
+
+      setState(() {
+        _decksCount = visibleDecks.length;
+        _learnedCount = learned;
+        _totalCardsCount = totalCards;
+        _activeDeckTitle = featuredDeck?.title ?? 'No decks yet';
+        _activeDeckCardCount = featuredDeck == null
+            ? 0
+            : (cardCountByDeckId[featuredDeck.id] ?? 0);
+      });
+    } catch (_) {
+      // Keep the dashboard usable if a deck/progress read fails; feature
+      // screens show their own actionable errors when users open them.
+    }
+
+    // 3. Streak & focus activity (isolated, with fallback streak derived from
+    // card progress timestamps if studyDays rules are not yet deployed).
+    StudyStreak? serverStreak;
+    try {
+      serverStreak = await repository.fetchStudyStreak();
+    } catch (_) {
+      // Fall back to progress-derived streak below.
+    }
+
+    final StudyStreak fallbackStreak = StudyStreak.fromDayKeys(
+      allValidProgress.map(
+        (StudyProgress record) => _localDayKey(record.lastReviewedAt),
+      ),
+    );
+    final int resolvedStreakDays =
+        (serverStreak != null && serverStreak.currentDays > 0)
+        ? serverStreak.currentDays
+        : fallbackStreak.currentDays;
+
+    if (mounted && loadId == _dashboardLoadGeneration) {
+      setState(() {
+        _streakDays = resolvedStreakDays;
+        if (serverStreak != null) {
+          _todayFocusMinutes = serverStreak.todayFocusMinutes;
+          _weeklyFocusMinutes = serverStreak.weeklyFocusMinutes;
+        }
+      });
+    }
+
+    // 4. Weekly study goal (isolated so a missing rule/doc never blocks
+    // progress or streak rendering).
+    try {
+      final StudyGoal goal = await repository.fetchStudyGoal();
+      if (mounted && loadId == _dashboardLoadGeneration) {
+        setState(() {
+          _weeklyFocusGoalMinutes = goal.weeklyFocusMinuteTarget;
+        });
       }
     } catch (_) {
-      // Keep the dashboard usable if a stats read fails; feature screens show
-      // their own actionable errors when users open them.
+      // Keep default/current weekly focus goal.
+    }
+
+    if (mounted && loadId == _dashboardLoadGeneration) {
+      unawaited(
+        StudyBubbleService.instance.syncHomeWidget(repository: repository),
+      );
     }
   }
 
@@ -475,6 +607,9 @@ class _AppShellState extends State<AppShell>
         ),
       ),
     );
+    if (mounted) {
+      unawaited(_loadDashboardData());
+    }
   }
 
   Future<void> _openQuickActions() async {
@@ -505,6 +640,7 @@ class _AppShellState extends State<AppShell>
           case QuickActionType.newNote:
             _selectTab(1);
             await _notesKey.currentState?.openNewNote();
+            if (mounted) unawaited(_loadDashboardData());
           case QuickActionType.newDeck:
             _selectTab(2);
             final DeckLibraryScreenState? deckState =
@@ -518,9 +654,11 @@ class _AppShellState extends State<AppShell>
                 ),
               );
             }
+            if (mounted) unawaited(_loadDashboardData());
           case QuickActionType.newSubject:
             _selectTab(1);
             await _notesKey.currentState?.openNewSubjectDialog();
+            if (mounted) unawaited(_loadDashboardData());
           case QuickActionType.focusTimer:
             await _openStudyTools();
         }
@@ -550,6 +688,7 @@ class _AppShellState extends State<AppShell>
         if (!mounted || savedCount == null) return;
         _selectTab(2);
         await _deckLibraryKey.currentState?.reloadDecks();
+        await _loadDashboardData();
       case AiStudyRequestedResult(:final NoteItem sourceNote):
         await Navigator.of(context).push<void>(
           MaterialPageRoute<void>(
@@ -598,6 +737,7 @@ class _AppShellState extends State<AppShell>
         DeckLibraryScreen(
           key: _deckLibraryKey,
           onOpenStudyTools: _openStudyTools,
+          onDataChanged: _loadDashboardData,
           showBackground: false,
         )
       else
@@ -606,6 +746,7 @@ class _AppShellState extends State<AppShell>
           repository: repository,
           subjectId: widget.studySubjectId!,
           onOpenStudyTools: _openStudyTools,
+          onDataChanged: _loadDashboardData,
           showBackground: false,
         ),
       AccountScreen(

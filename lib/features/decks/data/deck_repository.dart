@@ -102,6 +102,32 @@ class DeckRepository {
     return _db.collection('decks').doc(_documentId(deckId));
   }
 
+  Future<QuerySnapshot<Map<String, dynamic>>> _getQuery(
+    Query<Map<String, dynamic>> query,
+  ) async {
+    try {
+      return await query.get(_serverOnly);
+    } on FirebaseException catch (error) {
+      if (error.code == 'unavailable' || error.code == 'deadline-exceeded') {
+        return query.get(const GetOptions(source: Source.cache));
+      }
+      rethrow;
+    }
+  }
+
+  Future<DocumentSnapshot<Map<String, dynamic>>> _getDoc(
+    DocumentReference<Map<String, dynamic>> ref,
+  ) async {
+    try {
+      return await ref.get(_serverOnly);
+    } on FirebaseException catch (error) {
+      if (error.code == 'unavailable' || error.code == 'deadline-exceeded') {
+        return ref.get(const GetOptions(source: Source.cache));
+      }
+      rethrow;
+    }
+  }
+
   Future<DocumentReference<Map<String, dynamic>>> _requireOwnedDeck(
     String deckId,
     String uid,
@@ -109,7 +135,7 @@ class DeckRepository {
     _requireSameUser(uid);
 
     final ref = _deckRef(deckId);
-    final snapshot = await ref.get(_serverOnly);
+    final snapshot = await _getDoc(ref);
 
     _requireSameUser(uid);
 
@@ -188,15 +214,18 @@ class DeckRepository {
     final String uid = _uid;
     final String cleanSubject = _requiredText(subjectId, 'Subject ID');
     final String cleanTitle = _requiredText(title, 'Title');
-    final List<ImportedFlashcard> cleanCards = cards.map((ImportedFlashcard card) {
-      return ImportedFlashcard(
-        front: _requiredText(card.front, 'Question'),
-        back: _requiredText(card.back, 'Answer'),
-      );
-    }).toList(growable: false);
+    final List<ImportedFlashcard> cleanCards = cards
+        .map((ImportedFlashcard card) {
+          return ImportedFlashcard(
+            front: _requiredText(card.front, 'Question'),
+            back: _requiredText(card.back, 'Answer'),
+          );
+        })
+        .toList(growable: false);
 
-    final DocumentReference<Map<String, dynamic>> deckRef =
-        _db.collection('decks').doc();
+    final DocumentReference<Map<String, dynamic>> deckRef = _db
+        .collection('decks')
+        .doc();
     _requireSameUser(uid);
     await deckRef.set(<String, dynamic>{
       'ownerId': uid,
@@ -209,8 +238,8 @@ class DeckRepository {
     _requireSameUser(uid);
 
     final WriteBatch batch = _db.batch();
-    final CollectionReference<Map<String, dynamic>> cardsRef =
-        deckRef.collection('cards');
+    final CollectionReference<Map<String, dynamic>> cardsRef = deckRef
+        .collection('cards');
     for (final ImportedFlashcard card in cleanCards) {
       batch.set(cardsRef.doc(), <String, dynamic>{
         'deckId': deckRef.id,
@@ -242,18 +271,29 @@ class DeckRepository {
         .snapshots();
   }
 
+  Stream<QuerySnapshot<Map<String, dynamic>>> watchMyProgress() {
+    return _db
+        .collection('progress')
+        .where('userId', isEqualTo: _uid)
+        .snapshots();
+  }
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> watchMyStudyDays() {
+    return _studyDays(_uid).where('userId', isEqualTo: _uid).snapshots();
+  }
+
   Future<List<Deck>> fetchDecks() async {
     final uid = _uid;
 
-    final snapshot = await _db
-        .collection('decks')
-        .where('ownerId', isEqualTo: uid)
-        .get(_serverOnly);
+    final snapshot = await _getQuery(
+      _db.collection('decks').where('ownerId', isEqualTo: uid),
+    );
 
     _requireSameUser(uid);
 
     final decks = snapshot.docs.map((document) {
-      if (document.metadata.hasPendingWrites) {
+      if (!snapshot.metadata.isFromCache &&
+          document.metadata.hasPendingWrites) {
         throw StateError('Deck changes are awaiting confirmation.');
       }
 
@@ -298,8 +338,10 @@ class DeckRepository {
     required bool archived,
   }) async {
     final String uid = _uid;
-    final DocumentReference<Map<String, dynamic>> ref =
-        await _requireOwnedDeck(deckId, uid);
+    final DocumentReference<Map<String, dynamic>> ref = await _requireOwnedDeck(
+      deckId,
+      uid,
+    );
     _requireSameUser(uid);
     await ref.update(<String, Object?>{
       'isArchived': archived,
@@ -309,8 +351,10 @@ class DeckRepository {
 
   Future<DateTime> moveDeckToTrash(String deckId) async {
     final String uid = _uid;
-    final DocumentReference<Map<String, dynamic>> ref =
-        await _requireOwnedDeck(deckId, uid);
+    final DocumentReference<Map<String, dynamic>> ref = await _requireOwnedDeck(
+      deckId,
+      uid,
+    );
     _requireSameUser(uid);
     final DateTime purgeAt = DateTime.now().toUtc().add(
       const Duration(days: 30),
@@ -326,8 +370,10 @@ class DeckRepository {
 
   Future<void> restoreDeck(String deckId) async {
     final String uid = _uid;
-    final DocumentReference<Map<String, dynamic>> ref =
-        await _requireOwnedDeck(deckId, uid);
+    final DocumentReference<Map<String, dynamic>> ref = await _requireOwnedDeck(
+      deckId,
+      uid,
+    );
     _requireSameUser(uid);
     await ref.update(<String, Object?>{
       'isArchived': false,
@@ -341,8 +387,7 @@ class DeckRepository {
     final DateTime now = DateTime.now().toUtc();
     final List<Deck> expired = (await fetchDecks())
         .where(
-          (Deck deck) =>
-              deck.purgeAt != null && !deck.purgeAt!.isAfter(now),
+          (Deck deck) => deck.purgeAt != null && !deck.purgeAt!.isAfter(now),
         )
         .toList(growable: false);
     for (final Deck deck in expired) {
@@ -354,8 +399,8 @@ class DeckRepository {
     final String uid = _uid;
     final DocumentReference<Map<String, dynamic>> deckRef =
         await _requireOwnedDeck(deckId, uid);
-    final DocumentSnapshot<Map<String, dynamic>> deckSnapshot =
-        await deckRef.get(_serverOnly);
+    final DocumentSnapshot<Map<String, dynamic>> deckSnapshot = await deckRef
+        .get(_serverOnly);
     _requireSameUser(uid);
     final Map<String, dynamic> deckData = deckSnapshot.data()!;
     if (deckData['deleting'] == true ||
@@ -380,8 +425,9 @@ class DeckRepository {
         (_) => alphabet[random.nextInt(alphabet.length)],
         growable: false,
       ).join();
-      final DocumentReference<Map<String, dynamic>> shareRef =
-          _db.collection('sharedDecks').doc(code);
+      final DocumentReference<Map<String, dynamic>> shareRef = _db
+          .collection('sharedDecks')
+          .doc(code);
       if ((await shareRef.get(_serverOnly)).exists) continue;
 
       final WriteBatch batch = _db.batch();
@@ -419,10 +465,12 @@ class DeckRepository {
     if (!RegExp(r'^[A-HJ-NP-Z2-9]{8}$').hasMatch(cleanCode)) {
       throw const FormatException('Enter a valid 8-character share code.');
     }
-    final DocumentReference<Map<String, dynamic>> shareRef =
-        _db.collection('sharedDecks').doc(cleanCode);
-    final DocumentSnapshot<Map<String, dynamic>> share =
-        await shareRef.get(_serverOnly);
+    final DocumentReference<Map<String, dynamic>> shareRef = _db
+        .collection('sharedDecks')
+        .doc(cleanCode);
+    final DocumentSnapshot<Map<String, dynamic>> share = await shareRef.get(
+      _serverOnly,
+    );
     _requireSameUser(uid);
     if (!share.exists) {
       throw StateError('No shared deck was found for that code.');
@@ -438,15 +486,19 @@ class DeckRepository {
         cardSnapshot.docs.length != shareData['cardCount']) {
       throw StateError('This shared deck is incomplete or unavailable.');
     }
-    final List<ImportedFlashcard> cards = cardSnapshot.docs.map((document) {
-      final Map<String, dynamic> data = document.data();
-      final Object? front = data['front'];
-      final Object? back = data['back'];
-      if (front is! String || back is! String) {
-        throw const FormatException('This shared deck has an invalid card.');
-      }
-      return ImportedFlashcard(front: front, back: back);
-    }).toList(growable: false);
+    final List<ImportedFlashcard> cards = cardSnapshot.docs
+        .map((document) {
+          final Map<String, dynamic> data = document.data();
+          final Object? front = data['front'];
+          final Object? back = data['back'];
+          if (front is! String || back is! String) {
+            throw const FormatException(
+              'This shared deck has an invalid card.',
+            );
+          }
+          return ImportedFlashcard(front: front, back: back);
+        })
+        .toList(growable: false);
     return createDeckFromImport(
       subjectId: subjectId,
       title: shareData['title'] as String? ?? 'Shared deck',
@@ -535,12 +587,13 @@ class DeckRepository {
 
     _requireSameUser(uid);
 
-    final snapshot = await deckRef.collection('cards').get(_serverOnly);
+    final snapshot = await _getQuery(deckRef.collection('cards'));
 
     _requireSameUser(uid);
 
     final cards = snapshot.docs.map((document) {
-      if (document.metadata.hasPendingWrites) {
+      if (!snapshot.metadata.isFromCache &&
+          document.metadata.hasPendingWrites) {
         throw StateError('Flashcard changes are awaiting confirmation.');
       }
 
@@ -673,17 +726,15 @@ class DeckRepository {
 
     await _requireOwnedDeck(deckId, uid);
 
-    final snapshot = await _progressQuery(
-      uid: uid,
-      deckId: deckId,
-    ).get(_serverOnly);
+    final snapshot = await _getQuery(_progressQuery(uid: uid, deckId: deckId));
 
     _requireSameUser(uid);
 
     final records = <StudyProgress>[];
 
     for (final document in snapshot.docs) {
-      if (document.metadata.hasPendingWrites) {
+      if (!snapshot.metadata.isFromCache &&
+          document.metadata.hasPendingWrites) {
         throw StateError('Study results are awaiting confirmation.');
       }
 
@@ -727,13 +778,6 @@ class DeckRepository {
       throw ArgumentError('Session results cannot be empty.');
     }
 
-    if (results.length > maxSessionResults) {
-      throw ArgumentError(
-        'A session can save at most '
-        '$maxSessionResults flashcard results.',
-      );
-    }
-
     final sessionResults = Map<String, StudyResult>.unmodifiable(results);
 
     final expected = expectedCards == null
@@ -748,7 +792,7 @@ class DeckRepository {
     final deckRef = _deckRef(deckId);
     final DateTime activityDate = DateTime.now();
 
-    // Validate every identity before starting a write.
+    // Validate every identity before starting any write.
     final progressIds = <String, String>{};
 
     for (final cardId in sessionResults.keys) {
@@ -761,93 +805,111 @@ class DeckRepository {
       );
     }
 
-    await _db.runTransaction<void>((transaction) async {
-      _requireSameUser(uid);
+    // Chunk into batches of maxSessionResults (10) so larger decks (>10 cards)
+    // stay within Firestore's 20-getAfter() security-rule limit per transaction.
+    final List<MapEntry<String, StudyResult>> allEntries = sessionResults
+        .entries
+        .toList(growable: false);
+    for (
+      int offset = 0;
+      offset < allEntries.length;
+      offset += maxSessionResults
+    ) {
+      final int end = min(offset + maxSessionResults, allEntries.length);
+      final List<MapEntry<String, StudyResult>> chunk = allEntries.sublist(
+        offset,
+        end,
+      );
 
-      final deckSnapshot = await transaction.get(deckRef);
+      await _db.runTransaction<void>((transaction) async {
+        _requireSameUser(uid);
 
-      _requireSameUser(uid);
-
-      if (!deckSnapshot.exists || deckSnapshot.data()?['ownerId'] != uid) {
-        throw StateError('Deck not found or access denied.');
-      }
-
-      if (deckSnapshot.data()?['deleting'] == true) {
-        throw StateError('This deck is being deleted.');
-      }
-      // Read the current card and its previous schedule before any writes.
-      final Map<String, StudyProgress?> previousProgress =
-          <String, StudyProgress?>{};
-      for (final cardId in sessionResults.keys) {
-        final cardRef = deckRef.collection('cards').doc(cardId);
-        final progressRef = _db
-            .collection('progress')
-            .doc(progressIds[cardId]!);
-
-        final cardSnapshot = await transaction.get(cardRef);
-        final progressSnapshot = await transaction.get(progressRef);
+        final deckSnapshot = await transaction.get(deckRef);
 
         _requireSameUser(uid);
 
-        if (!cardSnapshot.exists || cardSnapshot.data()?['deckId'] != deckId) {
-          throw StateError(
-            'A flashcard is missing or belongs '
-            'to another deck.',
-          );
+        if (!deckSnapshot.exists || deckSnapshot.data()?['ownerId'] != uid) {
+          throw StateError('Deck not found or access denied.');
         }
 
-        if (expected != null) {
-          final original = expected[cardId];
-          final current = cardSnapshot.data()!;
+        if (deckSnapshot.data()?['deleting'] == true) {
+          throw StateError('This deck is being deleted.');
+        }
+        // Read the current card and its previous schedule before any writes.
+        final Map<String, StudyProgress?> previousProgress =
+            <String, StudyProgress?>{};
+        for (final entry in chunk) {
+          final String cardId = entry.key;
+          final cardRef = deckRef.collection('cards').doc(cardId);
+          final progressRef = _db
+              .collection('progress')
+              .doc(progressIds[cardId]!);
 
-          if (original == null ||
-              original.id != cardId ||
-              original.deckId != deckId ||
-              original.front != current['front'] ||
-              original.back != current['back']) {
-            throw StateError('Flashcard content changed during study.');
+          final cardSnapshot = await transaction.get(cardRef);
+          final progressSnapshot = await transaction.get(progressRef);
+
+          _requireSameUser(uid);
+
+          if (!cardSnapshot.exists ||
+              cardSnapshot.data()?['deckId'] != deckId) {
+            throw StateError(
+              'A flashcard is missing or belongs '
+              'to another deck.',
+            );
           }
+
+          if (expected != null) {
+            final original = expected[cardId];
+            final current = cardSnapshot.data()!;
+
+            if (original == null ||
+                original.id != cardId ||
+                original.deckId != deckId ||
+                original.front != current['front'] ||
+                original.back != current['back']) {
+              throw StateError('Flashcard content changed during study.');
+            }
+          }
+
+          previousProgress[cardId] = progressSnapshot.exists
+              ? FirestoreStudyMapper.progressFromMap(
+                  expectedUserId: uid,
+                  expectedDeckId: deckId,
+                  data: progressSnapshot.data()!,
+                )
+              : null;
         }
 
-        previousProgress[cardId] = progressSnapshot.exists
-            ? FirestoreStudyMapper.progressFromMap(
-                expectedUserId: uid,
-                expectedDeckId: deckId,
-                data: progressSnapshot.data()!,
-              )
-            : null;
-      }
+        _requireSameUser(uid);
+        final DateTime reviewedAt = DateTime.now().toUtc();
 
-      _requireSameUser(uid);
-      final DateTime reviewedAt = DateTime.now().toUtc();
+        for (final entry in chunk) {
+          final progressRef = _db
+              .collection('progress')
+              .doc(progressIds[entry.key]!);
+          final StudyProgress scheduled = SpacedRepetitionScheduler.schedule(
+            userId: uid,
+            deckId: deckId,
+            cardId: entry.key,
+            result: entry.value,
+            reviewedAt: reviewedAt,
+            previous: previousProgress[entry.key],
+          );
 
-      for (final entry in sessionResults.entries) {
-        final progressRef = _db
-            .collection('progress')
-            .doc(progressIds[entry.key]!);
-        final StudyProgress scheduled = SpacedRepetitionScheduler.schedule(
-          userId: uid,
-          deckId: deckId,
-          cardId: entry.key,
-          result: entry.value,
-          reviewedAt: reviewedAt,
-          previous: previousProgress[entry.key],
-        );
-
-        transaction.set(progressRef, {
-          'userId': uid,
-          'deckId': deckId,
-          'cardId': entry.key,
-          'lastResult': FirestoreStudyMapper.encodeStudyResult(entry.value),
-          'lastReviewedAt': FieldValue.serverTimestamp(),
-          'nextReviewAt': Timestamp.fromDate(scheduled.nextReviewAt!),
-          'repetitionCount': scheduled.repetitionCount,
-          'easeFactor': scheduled.easeFactor,
-          'intervalDays': scheduled.intervalDays,
-        });
-      }
-
-    });
+          transaction.set(progressRef, {
+            'userId': uid,
+            'deckId': deckId,
+            'cardId': entry.key,
+            'lastResult': FirestoreStudyMapper.encodeStudyResult(entry.value),
+            'lastReviewedAt': FieldValue.serverTimestamp(),
+            'nextReviewAt': Timestamp.fromDate(scheduled.nextReviewAt!),
+            'repetitionCount': scheduled.repetitionCount,
+            'easeFactor': scheduled.easeFactor,
+            'intervalDays': scheduled.intervalDays,
+          });
+        }
+      });
+    }
 
     // Progress is the primary save. Streak totals are a separate, best-effort
     // write so a missing or not-yet-deployed studyDays rule cannot roll back
@@ -882,38 +944,48 @@ class DeckRepository {
 
     _requireSameUser(uid);
     final String dayKey = _studyDayKey(date);
-    final DocumentReference<Map<String, dynamic>> activityRef =
-        _studyDays(uid).doc(dayKey);
+    final DocumentReference<Map<String, dynamic>> activityRef = _studyDays(uid)
+        .doc(dayKey);
 
-    await _db.runTransaction<void>((transaction) async {
+    final Map<String, Object?> incrementPayload = <String, Object?>{
+      'cardsReviewed': FieldValue.increment(cardsReviewed),
+      'focusMinutes': FieldValue.increment(focusMinutes),
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
+
+    try {
+      // Update first so we never trigger a read on a non-existent document.
+      await activityRef.update(incrementPayload);
+    } on FirebaseException catch (error) {
+      if (error.code != 'not-found') rethrow;
       _requireSameUser(uid);
-      final DocumentSnapshot<Map<String, dynamic>> snapshot =
-          await transaction.get(activityRef);
-      _requireSameUser(uid);
-      final Map<String, dynamic> previous =
-          snapshot.data() ?? <String, dynamic>{};
-      if (snapshot.exists &&
-          (previous['userId'] != uid || previous['dayKey'] != dayKey)) {
-        throw const FormatException('Invalid study activity record.');
+      try {
+        await activityRef.set(<String, Object?>{
+          'userId': uid,
+          'dayKey': dayKey,
+          'cardsReviewed': cardsReviewed,
+          'focusMinutes': focusMinutes,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } on FirebaseException catch (createError) {
+        // If a concurrent session created today's doc first, apply the
+        // atomic increment against it.
+        if (createError.code != 'already-exists' &&
+            createError.code != 'permission-denied') {
+          rethrow;
+        }
+        _requireSameUser(uid);
+        await activityRef.update(incrementPayload);
       }
-      transaction.set(activityRef, {
-        'userId': uid,
-        'dayKey': dayKey,
-        'cardsReviewed':
-            ((previous['cardsReviewed'] as num?)?.toInt() ?? 0) +
-            cardsReviewed,
-        'focusMinutes':
-            ((previous['focusMinutes'] as num?)?.toInt() ?? 0) + focusMinutes,
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-    });
+    }
     _requireSameUser(uid);
   }
 
   Future<StudyStreak> fetchStudyStreak() async {
     final String uid = _uid;
-    final QuerySnapshot<Map<String, dynamic>> snapshot =
-        await _studyDays(uid).get(_serverOnly);
+    final QuerySnapshot<Map<String, dynamic>> snapshot = await _getQuery(
+      _studyDays(uid).where('userId', isEqualTo: uid),
+    );
     _requireSameUser(uid);
     for (final QueryDocumentSnapshot<Map<String, dynamic>> document
         in snapshot.docs) {
@@ -923,17 +995,15 @@ class DeckRepository {
       }
     }
     return StudyStreak.fromDailyActivities(
-      snapshot.docs.map(
-        (document) => <String, Object?>{...document.data()},
-      ),
+      snapshot.docs.map((document) => <String, Object?>{...document.data()}),
     );
   }
 
   Future<StudyInsights> fetchStudyInsights() async {
     final String uid = _uid;
     final List<dynamic> results = await Future.wait<dynamic>(<Future<dynamic>>[
-      _studyDays(uid).get(_serverOnly),
-      _db.collection('subjects').where('ownerId', isEqualTo: uid).get(_serverOnly),
+      _getQuery(_studyDays(uid).where('userId', isEqualTo: uid)),
+      _getQuery(_db.collection('subjects').where('ownerId', isEqualTo: uid)),
       fetchDecks(),
     ]);
     _requireSameUser(uid);
@@ -942,15 +1012,20 @@ class DeckRepository {
     final QuerySnapshot<Map<String, dynamic>> subjectSnapshot = results[1];
     final List<Deck> decks = results[2];
     final Map<String, String> subjectNames = <String, String>{
-      for (final QueryDocumentSnapshot<Map<String, dynamic>> document in subjectSnapshot.docs)
+      for (final QueryDocumentSnapshot<Map<String, dynamic>> document
+          in subjectSnapshot.docs)
         document.id: (document.data()['title'] as String?)?.trim() ?? '',
     };
 
     final DateTime today = DateTime.now();
-    final DateTime firstDay = DateTime(today.year, today.month, today.day)
-        .subtract(const Duration(days: 13));
+    final DateTime firstDay = DateTime(
+      today.year,
+      today.month,
+      today.day,
+    ).subtract(const Duration(days: 13));
     final List<StudyDayInsight> activity = <StudyDayInsight>[];
-    for (final QueryDocumentSnapshot<Map<String, dynamic>> document in activitySnapshot.docs) {
+    for (final QueryDocumentSnapshot<Map<String, dynamic>> document
+        in activitySnapshot.docs) {
       final Map<String, dynamic> data = document.data();
       if (data['userId'] != uid || data['dayKey'] != document.id) {
         throw const FormatException('Invalid study activity record.');
@@ -960,17 +1035,24 @@ class DeckRepository {
       final DateTime? date = DateTime.tryParse(
         '${rawDay.substring(0, 4)}-${rawDay.substring(4, 6)}-${rawDay.substring(6, 8)}',
       );
-      if (date == null || date.isBefore(firstDay) || date.isAfter(today)) continue;
-      activity.add(StudyDayInsight(
-        dayKey: rawDay,
-        cardsReviewed: (data['cardsReviewed'] as num?)?.toInt() ?? 0,
-        focusMinutes: (data['focusMinutes'] as num?)?.toInt() ?? 0,
-      ));
+      if (date == null || date.isBefore(firstDay) || date.isAfter(today)) {
+        continue;
+      }
+      activity.add(
+        StudyDayInsight(
+          dayKey: rawDay,
+          cardsReviewed: (data['cardsReviewed'] as num?)?.toInt() ?? 0,
+          focusMinutes: (data['focusMinutes'] as num?)?.toInt() ?? 0,
+        ),
+      );
     }
-    activity.sort((StudyDayInsight a, StudyDayInsight b) => a.dayKey.compareTo(b.dayKey));
+    activity.sort(
+      (StudyDayInsight a, StudyDayInsight b) => a.dayKey.compareTo(b.dayKey),
+    );
 
-    final Map<String, Map<String, int>> subjectTotals = <String, Map<String, int>>{};
-    for (final Deck deck in decks) {
+    final Map<String, Map<String, int>> subjectTotals =
+        <String, Map<String, int>>{};
+    for (final Deck deck in decks.where((Deck deck) => !deck.isInTrash)) {
       final String subjectId = deck.subjectId ?? '';
       final String subjectName = subjectNames[subjectId]?.isNotEmpty == true
           ? subjectNames[subjectId]!
@@ -979,28 +1061,43 @@ class DeckRepository {
         subjectName,
         () => <String, int>{'cards': 0, 'reviewed': 0, 'mastered': 0},
       );
-      final QuerySnapshot<Map<String, dynamic>> cards =
-          await _deckRef(deck.id).collection('cards').get(_serverOnly);
+      final QuerySnapshot<Map<String, dynamic>> cards = await _getQuery(
+        _deckRef(deck.id).collection('cards'),
+      );
       _requireSameUser(uid);
-      totals['cards'] = totals['cards']! + cards.docs.length;
+      final Set<String> cardIds = cards.docs
+          .map((QueryDocumentSnapshot<Map<String, dynamic>> doc) => doc.id)
+          .toSet();
+      totals['cards'] = totals['cards']! + cardIds.length;
 
-      final List<StudyProgress> progress = await fetchProgress(deckId: deck.id);
+      final List<StudyProgress> progress = (await fetchProgress(
+        deckId: deck.id,
+      )).where((StudyProgress item) => cardIds.contains(item.cardId)).toList();
       totals['reviewed'] = totals['reviewed']! + progress.length;
-      totals['mastered'] = totals['mastered']! +
-          progress.where((StudyProgress item) =>
-              item.lastResult == StudyResult.gotIt).length;
+      totals['mastered'] =
+          totals['mastered']! +
+          progress
+              .where(
+                (StudyProgress item) => item.lastResult == StudyResult.gotIt,
+              )
+              .length;
     }
 
     final List<SubjectStudyInsight> subjectInsights =
-        subjectTotals.entries.map((MapEntry<String, Map<String, int>> entry) =>
-            SubjectStudyInsight(
-              subjectName: entry.key,
-              totalCards: entry.value['cards']!,
-              reviewedCards: entry.value['reviewed']!,
-              masteredCards: entry.value['mastered']!,
-            )).toList()
-          ..sort((SubjectStudyInsight a, SubjectStudyInsight b) =>
-              a.subjectName.compareTo(b.subjectName));
+        subjectTotals.entries
+            .map(
+              (MapEntry<String, Map<String, int>> entry) => SubjectStudyInsight(
+                subjectName: entry.key,
+                totalCards: entry.value['cards']!,
+                reviewedCards: entry.value['reviewed']!,
+                masteredCards: entry.value['mastered']!,
+              ),
+            )
+            .toList()
+          ..sort(
+            (SubjectStudyInsight a, SubjectStudyInsight b) =>
+                a.subjectName.compareTo(b.subjectName),
+          );
 
     _requireSameUser(uid);
     return StudyInsights(
@@ -1011,8 +1108,9 @@ class DeckRepository {
 
   Future<StudyGoal> fetchStudyGoal() async {
     final String uid = _uid;
-    final DocumentSnapshot<Map<String, dynamic>> snapshot =
-        await _studyGoalRef(uid).get(_serverOnly);
+    final DocumentSnapshot<Map<String, dynamic>> snapshot = await _getDoc(
+      _studyGoalRef(uid),
+    );
     _requireSameUser(uid);
     if (!snapshot.exists) return StudyGoal.defaults;
     final Map<String, dynamic> data = snapshot.data()!;
@@ -1025,7 +1123,10 @@ class DeckRepository {
       weeklyCardTarget: cards,
       weeklyFocusMinuteTarget: minutes,
     );
-    if (cards < 0 || cards > 5000 || minutes < 0 || minutes > 3000 ||
+    if (cards < 0 ||
+        cards > 5000 ||
+        minutes < 0 ||
+        minutes > 3000 ||
         !goal.hasAtLeastOneTarget) {
       throw const FormatException('Study goal values are out of range.');
     }

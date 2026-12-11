@@ -410,10 +410,16 @@ class StudyBubbleService {
       final List<Map<String, String>> payload = await _collectCardsPayload(
         repository,
       );
-      final StudyStreak streak = await repository.fetchStudyStreak();
+      int streakDays = 0;
+      try {
+        final StudyStreak streak = await repository.fetchStudyStreak();
+        streakDays = streak.currentDays;
+      } catch (_) {
+        // Keep streak at 0 if studyDays rules are not available yet.
+      }
       await _channel.invokeMethod<bool>('syncWidgetData', <String, Object>{
         'cardsJson': jsonEncode(payload),
-        'streakDays': streak.currentDays,
+        'streakDays': streakDays,
       });
     } on MissingPluginException {
       // Safe no-op on non-Android platforms and tests.

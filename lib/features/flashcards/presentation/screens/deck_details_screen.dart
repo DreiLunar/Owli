@@ -21,17 +21,20 @@ class DeckDetailsScreen extends StatefulWidget {
   final Deck deck;
   final MockStudyStore? store;
   final StudyRepository? repository;
+  final VoidCallback? onProgressChanged;
 
   const DeckDetailsScreen({
     super.key,
     required this.deck,
     required MockStudyStore this.store,
+    this.onProgressChanged,
   }) : repository = null;
 
   const DeckDetailsScreen.withRepository({
     super.key,
     required this.deck,
     required StudyRepository this.repository,
+    this.onProgressChanged,
   }) : store = null;
 
   @override
@@ -187,14 +190,15 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
 
     _notify('Deck updated successfully!');
     await _reload();
+    widget.onProgressChanged?.call();
   });
 
   Future<void> _deleteDeck() => _runAction(() async {
     final bool confirmed = await _confirm(
       deck.isDeleting ? 'Resume deck deletion?' : 'Delete deck?',
       'This will delete "${deck.title}" and its '
-          '${flashcards.length} flashcards. '
-          'This action cannot be undone.',
+      '${flashcards.length} flashcards. '
+      'This action cannot be undone.',
     );
 
     if (!mounted || !confirmed) return;
@@ -203,6 +207,7 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
 
     if (!mounted) return;
 
+    widget.onProgressChanged?.call();
     Navigator.of(context).pop();
   });
 
@@ -247,6 +252,7 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
     );
 
     await _reload();
+    widget.onProgressChanged?.call();
   });
 
   Future<void> _deleteFlashcard(Flashcard card) => _runAction(() async {
@@ -263,6 +269,7 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
 
     _notify('Flashcard deleted successfully!');
     await _reload();
+    widget.onProgressChanged?.call();
   });
 
   Future<void> _startStudy() => _runAction(() async {
@@ -275,16 +282,13 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
 
   Future<void> _reviewDueCards() => _runAction(() async {
     final DateTime now = DateTime.now().toUtc();
-    final Map<String, StudyProgress> progressByCard =
-        <String, StudyProgress>{
-          for (final StudyProgress item in _progress) item.cardId: item,
-        };
+    final Map<String, StudyProgress> progressByCard = <String, StudyProgress>{
+      for (final StudyProgress item in _progress) item.cardId: item,
+    };
     final List<Flashcard> dueCards = flashcards
         .where(
-          (Flashcard card) => SpacedRepetitionScheduler.isDue(
-            progressByCard[card.id],
-            now,
-          ),
+          (Flashcard card) =>
+              SpacedRepetitionScheduler.isDue(progressByCard[card.id], now),
         )
         .toList(growable: false);
     final List<Flashcard> orderedDueCards =
@@ -372,6 +376,7 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
                 for (final Flashcard card in selected) card.id: card,
               },
             );
+            widget.onProgressChanged?.call();
           },
         ),
       ),
@@ -380,6 +385,7 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
     if (!mounted) return;
 
     await _reload();
+    widget.onProgressChanged?.call();
   }
 
   int get _gotIt => _progress
@@ -396,16 +402,13 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
 
   int get _dueNow {
     final DateTime now = DateTime.now().toUtc();
-    final Map<String, StudyProgress> progressByCard =
-        <String, StudyProgress>{
-          for (final StudyProgress item in _progress) item.cardId: item,
-        };
+    final Map<String, StudyProgress> progressByCard = <String, StudyProgress>{
+      for (final StudyProgress item in _progress) item.cardId: item,
+    };
     return flashcards
         .where(
-          (Flashcard card) => SpacedRepetitionScheduler.isDue(
-            progressByCard[card.id],
-            now,
-          ),
+          (Flashcard card) =>
+              SpacedRepetitionScheduler.isDue(progressByCard[card.id], now),
         )
         .length;
   }
@@ -413,28 +416,30 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
   List<Flashcard> get _visibleCards {
     final String query = _cardSearch.trim().toLowerCase();
     final DateTime now = DateTime.now().toUtc();
-    return flashcards.where((Flashcard card) {
-      final bool matchesText =
-          query.isEmpty ||
-          card.front.toLowerCase().contains(query) ||
-          card.back.toLowerCase().contains(query);
-      if (!matchesText) return false;
+    return flashcards
+        .where((Flashcard card) {
+          final bool matchesText =
+              query.isEmpty ||
+              card.front.toLowerCase().contains(query) ||
+              card.back.toLowerCase().contains(query);
+          if (!matchesText) return false;
 
-      final StudyProgress? progress = _progressForCard(card.id);
-      final bool isDue = SpacedRepetitionScheduler.isDue(progress, now);
-      switch (_cardStatusFilter) {
-        case _CardStatusFilter.all:
-          return true;
-        case _CardStatusFilter.newCards:
-          return progress == null;
-        case _CardStatusFilter.learning:
-          return progress != null && progress.repetitionCount < 2 && !isDue;
-        case _CardStatusFilter.due:
-          return progress != null && isDue;
-        case _CardStatusFilter.mastered:
-          return progress != null && progress.intervalDays >= 21 && !isDue;
-      }
-    }).toList(growable: false);
+          final StudyProgress? progress = _progressForCard(card.id);
+          final bool isDue = SpacedRepetitionScheduler.isDue(progress, now);
+          switch (_cardStatusFilter) {
+            case _CardStatusFilter.all:
+              return true;
+            case _CardStatusFilter.newCards:
+              return progress == null;
+            case _CardStatusFilter.learning:
+              return progress != null && progress.repetitionCount < 2 && !isDue;
+            case _CardStatusFilter.due:
+              return progress != null && isDue;
+            case _CardStatusFilter.mastered:
+              return progress != null && progress.intervalDays >= 21 && !isDue;
+          }
+        })
+        .toList(growable: false);
   }
 
   StudyProgress? _progressForCard(String cardId) {
@@ -448,12 +453,12 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
     final StudyProgress? progress = _progressForCard(card.id);
     if (progress == null) return 'New · due now';
     final DateTime? nextReviewAt = progress.nextReviewAt;
-    if (nextReviewAt == null ||
-        !nextReviewAt.isAfter(DateTime.now().toUtc())) {
+    if (nextReviewAt == null || !nextReviewAt.isAfter(DateTime.now().toUtc())) {
       return 'Due now';
     }
     final int days = nextReviewAt.difference(DateTime.now().toUtc()).inDays;
-    final String due = 'Due in ${days < 1 ? 1 : days} '
+    final String due =
+        'Due in ${days < 1 ? 1 : days} '
         '${days == 1 ? 'day' : 'days'}';
     if (progress.repetitionCount < 2) return 'Learning · $due';
     if (progress.intervalDays >= 21) return 'Mastered · $due';
@@ -769,8 +774,7 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
           if (flashcards.isNotEmpty) ...<Widget>[
             TextField(
               key: const ValueKey('card_search_field'),
-              onChanged: (String value) =>
-                  setState(() => _cardSearch = value),
+              onChanged: (String value) => setState(() => _cardSearch = value),
               style: const TextStyle(color: AppColors.deepPlum),
               decoration: InputDecoration(
                 hintText: 'Search questions and answers',
@@ -787,26 +791,26 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
-                children: _CardStatusFilter.values.map(
-                  (_CardStatusFilter filter) {
-                    final String label = switch (filter) {
-                      _CardStatusFilter.all => 'All',
-                      _CardStatusFilter.newCards => 'New',
-                      _CardStatusFilter.learning => 'Learning',
-                      _CardStatusFilter.due => 'Due',
-                      _CardStatusFilter.mastered => 'Mastered',
-                    };
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(label),
-                        selected: _cardStatusFilter == filter,
-                        onSelected: (_) =>
-                            setState(() => _cardStatusFilter = filter),
-                      ),
-                    );
-                  },
-                ).toList(growable: false),
+                children: _CardStatusFilter.values
+                    .map((_CardStatusFilter filter) {
+                      final String label = switch (filter) {
+                        _CardStatusFilter.all => 'All',
+                        _CardStatusFilter.newCards => 'New',
+                        _CardStatusFilter.learning => 'Learning',
+                        _CardStatusFilter.due => 'Due',
+                        _CardStatusFilter.mastered => 'Mastered',
+                      };
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text(label),
+                          selected: _cardStatusFilter == filter,
+                          onSelected: (_) =>
+                              setState(() => _cardStatusFilter = filter),
+                        ),
+                      );
+                    })
+                    .toList(growable: false),
               ),
             ),
             const SizedBox(height: 8),
@@ -940,252 +944,258 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
       child: CosmicCard(
         showBackPlate: true,
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              CosmicIconBadge(
-                icon: Icons.style_rounded,
-                tone: CosmicBadgeTone.violet,
-                size: 38,
-                iconSize: 19,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Text(
-                  'Deck progress',
-                  style: TextStyle(
-                    color: AppColors.deepPlum,
-                    fontSize: 18,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                CosmicIconBadge(
+                  icon: Icons.style_rounded,
+                  tone: CosmicBadgeTone.violet,
+                  size: 38,
+                  iconSize: 19,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Deck progress',
+                    style: TextStyle(
+                      color: AppColors.deepPlum,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.softLavender,
+                    borderRadius: BorderRadius.circular(AppSpacing.radiusPill),
+                  ),
+                  child: Text(
+                    '${flashcards.length} '
+                    '${flashcards.length == 1 ? 'card' : 'cards'}',
+                    style: const TextStyle(
+                      color: AppColors.primaryPurple,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    '$_gotIt of ${flashcards.length} learned',
+                    style: const TextStyle(
+                      color: AppColors.mutedPlum,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Text(
+                  '$percent%',
+                  style: const TextStyle(
+                    color: AppColors.primaryPurple,
+                    fontSize: 14.5,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(AppSpacing.radiusPill),
+              child: LinearProgressIndicator(
+                value: fraction,
+                minHeight: 10,
+                backgroundColor: AppColors.softLavender,
+                valueColor: const AlwaysStoppedAnimation<Color>(
+                  AppColors.primaryPurple,
+                ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.softLavender,
-                  borderRadius: BorderRadius.circular(AppSpacing.radiusPill),
-                ),
-                child: Text(
-                  '${flashcards.length} '
-                  '${flashcards.length == 1 ? 'card' : 'cards'}',
-                  style: const TextStyle(
-                    color: AppColors.primaryPurple,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
+            ),
+            const SizedBox(height: 14),
+
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: _ProgressMiniStat(
+                    label: 'Got It',
+                    count: _gotIt,
+                    background: AppColors.softLavender,
+                    accent: AppColors.positiveMint,
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  '$_gotIt of ${flashcards.length} learned',
-                  style: const TextStyle(
-                    color: AppColors.mutedPlum,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _ProgressMiniStat(
+                    label: 'Still Learning',
+                    count: _stillLearning,
+                    background: AppColors.warmCream,
+                    accent: AppColors.warmCreamForeground,
                   ),
                 ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _ProgressMiniStat(
+                    label: 'Not Reviewed',
+                    count: _notReviewed,
+                    background: AppColors.softLavender,
+                    accent: AppColors.mutedPlum,
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 16),
+
+            Row(
+              children: <Widget>[
+                Expanded(
+                  flex: 3,
+                  child: FilledButton(
+                    key: const ValueKey('start_study_button'),
+                    onPressed: _mutationsDisabled || flashcards.isEmpty
+                        ? null
+                        : _startStudy,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.primaryPurple,
+                      foregroundColor: Colors.white,
+                      disabledBackgroundColor: AppColors.primaryPurple
+                          .withValues(alpha: 0.35),
+                      disabledForegroundColor: Colors.white.withValues(
+                        alpha: 0.75,
+                      ),
+                      minimumSize: const Size(0, 50),
+                      shape: const StadiumBorder(),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                    ),
+                    child: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'Study Deck',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: FilledButton(
+                    key: const ValueKey('add_flashcard_button'),
+                    onPressed: _mutationsDisabled ? null : _addFlashcard,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.warmCream,
+                      foregroundColor: AppColors.warmCreamForeground,
+                      disabledBackgroundColor: AppColors.warmCream.withValues(
+                        alpha: 0.5,
+                      ),
+                      disabledForegroundColor: AppColors.warmCreamForeground
+                          .withValues(alpha: 0.5),
+                      minimumSize: const Size(0, 50),
+                      shape: const StadiumBorder(),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    child: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '+ Add Card',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 10),
+
+            OutlinedButton.icon(
+              key: const ValueKey('review_due_cards_button'),
+              onPressed: _mutationsDisabled || _dueNow == 0
+                  ? null
+                  : _reviewDueCards,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.primaryPurple,
+                side: BorderSide(
+                  color: _dueNow > 0
+                      ? AppColors.lavenderBorder
+                      : AppColors.lavenderBorder.withValues(alpha: 0.5),
+                ),
+                minimumSize: const Size.fromHeight(44),
+                shape: const StadiumBorder(),
               ),
-              Text(
-                '$percent%',
+              icon: const Icon(Icons.event_repeat_rounded, size: 18),
+              label: Text(
+                'Review Due Now ($_dueNow)',
                 style: const TextStyle(
-                  color: AppColors.primaryPurple,
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w800,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(AppSpacing.radiusPill),
-            child: LinearProgressIndicator(
-              value: fraction,
-              minHeight: 10,
-              backgroundColor: AppColors.softLavender,
-              valueColor: const AlwaysStoppedAnimation<Color>(
-                AppColors.primaryPurple,
               ),
             ),
-          ),
-          const SizedBox(height: 14),
 
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: _ProgressMiniStat(
-                  label: 'Got It',
-                  count: _gotIt,
-                  background: AppColors.softLavender,
-                  accent: AppColors.positiveMint,
+            const SizedBox(height: 8),
+
+            OutlinedButton.icon(
+              key: const ValueKey('review_still_learning_button'),
+              onPressed: _mutationsDisabled || _stillLearning == 0
+                  ? null
+                  : _reviewStillLearning,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.primaryPurple,
+                side: BorderSide(
+                  color: _stillLearning > 0
+                      ? AppColors.lavenderBorder
+                      : AppColors.lavenderBorder.withValues(alpha: 0.5),
+                ),
+                minimumSize: const Size.fromHeight(44),
+                shape: const StadiumBorder(),
+              ),
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: Text(
+                'Review Still Learning ($_stillLearning)',
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _ProgressMiniStat(
-                  label: 'Still Learning',
-                  count: _stillLearning,
-                  background: AppColors.warmCream,
-                  accent: AppColors.warmCreamForeground,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _ProgressMiniStat(
-                  label: 'Not Reviewed',
-                  count: _notReviewed,
-                  background: AppColors.softLavender,
-                  accent: AppColors.mutedPlum,
-                ),
-              ),
-            ],
-          ),
+            ),
 
-          const SizedBox(height: 16),
+            const SizedBox(height: 10),
 
-          Row(
-            children: <Widget>[
-              Expanded(
-                flex: 3,
-                child: FilledButton(
-                  key: const ValueKey('start_study_button'),
-                  onPressed: _mutationsDisabled || flashcards.isEmpty
-                      ? null
-                      : _startStudy,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.primaryPurple,
-                    foregroundColor: Colors.white,
-                    disabledBackgroundColor: AppColors.primaryPurple.withValues(
-                      alpha: 0.35,
-                    ),
-                    disabledForegroundColor: Colors.white.withValues(
-                      alpha: 0.75,
-                    ),
-                    minimumSize: const Size(0, 50),
-                    shape: const StadiumBorder(),
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                  ),
-                  child: const FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      'Study Deck',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
+            OutlinedButton.icon(
+              key: const ValueKey('study_tools_button'),
+              onPressed: _mutationsDisabled
+                  ? null
+                  : () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            StudyToolsScreen(repository: _repository),
                       ),
                     ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 2,
-                child: FilledButton(
-                  key: const ValueKey('add_flashcard_button'),
-                  onPressed: _mutationsDisabled ? null : _addFlashcard,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.warmCream,
-                    foregroundColor: AppColors.warmCreamForeground,
-                    disabledBackgroundColor: AppColors.warmCream.withValues(
-                      alpha: 0.5,
-                    ),
-                    disabledForegroundColor: AppColors.warmCreamForeground
-                        .withValues(alpha: 0.5),
-                    minimumSize: const Size(0, 50),
-                    shape: const StadiumBorder(),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                  ),
-                  child: const FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      '+ Add Card',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 10),
-
-          OutlinedButton.icon(
-            key: const ValueKey('review_due_cards_button'),
-            onPressed: _mutationsDisabled || _dueNow == 0
-                ? null
-                : _reviewDueCards,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.primaryPurple,
-              side: BorderSide(
-                color: _dueNow > 0
-                    ? AppColors.lavenderBorder
-                    : AppColors.lavenderBorder.withValues(alpha: 0.5),
-              ),
-              minimumSize: const Size.fromHeight(44),
-              shape: const StadiumBorder(),
+              icon: const Icon(Icons.timer_outlined, size: 18),
+              label: const Text('Pomodoro, reminders & streaks'),
             ),
-            icon: const Icon(Icons.event_repeat_rounded, size: 18),
-            label: Text(
-              'Review Due Now ($_dueNow)',
-              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-            ),
-          ),
-
-          const SizedBox(height: 8),
-
-          OutlinedButton.icon(
-            key: const ValueKey('review_still_learning_button'),
-            onPressed: _mutationsDisabled || _stillLearning == 0
-                ? null
-                : _reviewStillLearning,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.primaryPurple,
-              side: BorderSide(
-                color: _stillLearning > 0
-                    ? AppColors.lavenderBorder
-                    : AppColors.lavenderBorder.withValues(alpha: 0.5),
-              ),
-              minimumSize: const Size.fromHeight(44),
-              shape: const StadiumBorder(),
-            ),
-            icon: const Icon(Icons.refresh_rounded, size: 18),
-            label: Text(
-              'Review Still Learning ($_stillLearning)',
-              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-            ),
-          ),
-
-          const SizedBox(height: 10),
-
-          OutlinedButton.icon(
-            key: const ValueKey('study_tools_button'),
-            onPressed: _mutationsDisabled
-                ? null
-                : () => Navigator.of(context).push<void>(
-                    MaterialPageRoute<void>(
-                      builder: (_) => StudyToolsScreen(repository: _repository),
-                    ),
-                  ),
-            icon: const Icon(Icons.timer_outlined, size: 18),
-            label: const Text('Pomodoro, reminders & streaks'),
-          ),
-        ],
+          ],
+        ),
       ),
-    ),
     );
   }
 
@@ -1204,140 +1214,143 @@ class _DeckDetailsScreenState extends State<DeckDetailsScreen> {
       child: Padding(
         padding: const EdgeInsets.only(bottom: 12),
         child: CosmicCard(
-        key: ValueKey(card.id),
-        showBackPlate: false,
-        borderRadius: 24,
-        padding: const EdgeInsets.fromLTRB(16, 16, 10, 16),
-        onTap: _mutationsDisabled ? null : () => _editFlashcard(card),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: <Widget>[
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(color: badgeBg, shape: BoxShape.circle),
-              alignment: Alignment.center,
-              child: Text(
-                '${index + 1}',
-                style: TextStyle(
-                  color: badgeFg,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w800,
+          key: ValueKey(card.id),
+          showBackPlate: false,
+          borderRadius: 24,
+          padding: const EdgeInsets.fromLTRB(16, 16, 10, 16),
+          onTap: _mutationsDisabled ? null : () => _editFlashcard(card),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  '${index + 1}',
+                  style: TextStyle(
+                    color: badgeFg,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    card.front,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: AppColors.deepPlum,
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w700,
-                      height: 1.25,
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      card.front,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.deepPlum,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.25,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      card.back,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.mutedPlum,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      _scheduleLabel(card),
+                      style: const TextStyle(
+                        color: AppColors.primaryPurple,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'Flashcard actions',
+                enabled: !_mutationsDisabled,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                icon: const Icon(
+                  Icons.more_horiz_rounded,
+                  color: AppColors.primaryPurple,
+                ),
+                color: AppColors.cardSurface,
+                elevation: 8,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                  side: const BorderSide(
+                    color: AppColors.lavenderBorder,
+                    width: 1.4,
+                  ),
+                ),
+                onSelected: (String value) {
+                  if (value == 'edit') {
+                    _editFlashcard(card);
+                  } else if (value == 'delete') {
+                    _deleteFlashcard(card);
+                  }
+                },
+                itemBuilder: (_) => const <PopupMenuEntry<String>>[
+                  PopupMenuItem<String>(
+                    value: 'edit',
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.edit_outlined,
+                          size: 18,
+                          color: AppColors.primaryPurple,
+                        ),
+                        SizedBox(width: 10),
+                        Text(
+                          'Edit',
+                          style: TextStyle(
+                            color: AppColors.deepPlum,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    card.back,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: AppColors.mutedPlum,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
-                      height: 1.35,
-                    ),
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    _scheduleLabel(card),
-                    style: const TextStyle(
-                      color: AppColors.primaryPurple,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
+                  PopupMenuItem<String>(
+                    value: 'delete',
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.delete_outline_rounded,
+                          size: 18,
+                          color: AppColors.destructiveRed,
+                        ),
+                        SizedBox(width: 10),
+                        Text(
+                          'Delete',
+                          style: TextStyle(
+                            color: AppColors.destructiveRed,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ),
-            ),
-            PopupMenuButton<String>(
-              tooltip: 'Flashcard actions',
-              enabled: !_mutationsDisabled,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-              icon: const Icon(
-                Icons.more_horiz_rounded,
-                color: AppColors.primaryPurple,
-              ),
-              color: AppColors.cardSurface,
-              elevation: 8,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-                side: const BorderSide(
-                  color: AppColors.lavenderBorder,
-                  width: 1.4,
-                ),
-              ),
-              onSelected: (String value) {
-                if (value == 'edit') {
-                  _editFlashcard(card);
-                } else if (value == 'delete') {
-                  _deleteFlashcard(card);
-                }
-              },
-              itemBuilder: (_) => const <PopupMenuEntry<String>>[
-                PopupMenuItem<String>(
-                  value: 'edit',
-                  child: Row(
-                    children: <Widget>[
-                      Icon(
-                        Icons.edit_outlined,
-                        size: 18,
-                        color: AppColors.primaryPurple,
-                      ),
-                      SizedBox(width: 10),
-                      Text(
-                        'Edit',
-                        style: TextStyle(
-                          color: AppColors.deepPlum,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                PopupMenuItem<String>(
-                  value: 'delete',
-                  child: Row(
-                    children: <Widget>[
-                      Icon(
-                        Icons.delete_outline_rounded,
-                        size: 18,
-                        color: AppColors.destructiveRed,
-                      ),
-                      SizedBox(width: 10),
-                      Text(
-                        'Delete',
-                        style: TextStyle(
-                          color: AppColors.destructiveRed,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-    ),
     );
   }
 }
